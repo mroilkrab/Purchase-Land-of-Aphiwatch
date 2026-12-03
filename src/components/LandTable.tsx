@@ -38,7 +38,8 @@ import {
   Download,
   Loader2,
   Check,
-  Key
+  Key,
+  Building2
 } from 'lucide-react';
 
 import { LandPlot, LandStatus, PortfolioSettings } from '../types/land';
@@ -46,6 +47,7 @@ import { formatCurrency, formatThaiArea, calculatePlotHoldingInfo } from '../ser
 import { LandComparisonModal } from './LandComparisonModal';
 import { getPlotLandTax, TAX_USAGE_CONFIGS } from '../services/landTax';
 import { triggerPrint } from '../utils/print';
+import { isCondoOrJuristicPlot, calculateAnnualCommonFee, formatAreaOrCondo } from '../utils/condo';
 
 interface LandTableProps {
   plots: LandPlot[];
@@ -120,6 +122,7 @@ export const LandTable: React.FC<LandTableProps> = ({
   const [searchTerm, setSearchTerm] = useState(initialSearchTerm || '');
   const [statusFilter, setStatusFilter] = useState<string>(initialStatusFilter || 'all');
   const [holdingAlertFilter, setHoldingAlertFilter] = useState<'all' | 'exceeded_12' | 'exceeded_24'>('all');
+  const [condoOnlyFilter, setCondoOnlyFilter] = useState<boolean>(false);
   const [provinceFilter, setProvinceFilter] = useState<string>('all');
   const [districtFilter, setDistrictFilter] = useState<string>('all');
   const [landTypeFilter, setLandTypeFilter] = useState<string>('all');
@@ -197,6 +200,10 @@ export const LandTable: React.FC<LandTableProps> = ({
     };
   }, [plots]);
 
+  const condoCount = useMemo(() => {
+    return plots.filter((p) => isCondoOrJuristicPlot(p)).length;
+  }, [plots]);
+
   // Holding Period Overdue Counts (Unsold plots exceeding 12 or 24 months)
   const overdueCounts = useMemo(() => {
     let exceeded_12 = 0;
@@ -237,19 +244,21 @@ export const LandTable: React.FC<LandTableProps> = ({
     if (searchTerm.trim() !== '') count++;
     if (statusFilter !== 'all') count++;
     if (holdingAlertFilter !== 'all') count++;
+    if (condoOnlyFilter) count++;
     if (provinceFilter !== 'all') count++;
     if (districtFilter !== 'all') count++;
     if (landTypeFilter !== 'all') count++;
     if (pricePreset !== 'all') count++;
     if (minPrice !== '' || maxPrice !== '') count++;
     return count;
-  }, [searchTerm, statusFilter, holdingAlertFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice]);
+  }, [searchTerm, statusFilter, holdingAlertFilter, condoOnlyFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice]);
 
   // Reset all filters
   const handleResetFilters = () => {
     setSearchTerm('');
     setStatusFilter('all');
     setHoldingAlertFilter('all');
+    setCondoOnlyFilter(false);
     setProvinceFilter('all');
     setDistrictFilter('all');
     setLandTypeFilter('all');
@@ -277,10 +286,27 @@ export const LandTable: React.FC<LandTableProps> = ({
           const matchesSubDeed = plot.subParcels?.some((sp) =>
             sp.deedNumber?.toLowerCase().includes(query) || sp.notes?.toLowerCase().includes(query)
           );
+          const c = plot.condoInfo;
+          const matchesCondo = Boolean(
+            c && (
+              c.projectName?.toLowerCase().includes(query) ||
+              c.buildingOrTower?.toLowerCase().includes(query) ||
+              c.unitNumber?.toLowerCase().includes(query) ||
+              c.condoDeedNumber?.toLowerCase().includes(query) ||
+              c.juristicName?.toLowerCase().includes(query) ||
+              c.juristicRegNumber?.toLowerCase().includes(query) ||
+              c.juristicManagerName?.toLowerCase().includes(query)
+            )
+          );
 
-          if (!matchesTitle && !matchesDeed && !matchesProvince && !matchesDistrict && !matchesSubdistrict && !matchesNotes && !matchesLandType && !matchesOrder && !matchesSubDeed) {
+          if (!matchesTitle && !matchesDeed && !matchesProvince && !matchesDistrict && !matchesSubdistrict && !matchesNotes && !matchesLandType && !matchesOrder && !matchesSubDeed && !matchesCondo) {
             return false;
           }
+        }
+
+        // 1B. Condo / Juristic filter chip
+        if (condoOnlyFilter && !isCondoOrJuristicPlot(plot)) {
+          return false;
         }
 
         // 2. Status Filter
@@ -356,7 +382,7 @@ export const LandTable: React.FC<LandTableProps> = ({
             return 0;
         }
       });
-  }, [plots, searchTerm, statusFilter, holdingAlertFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice, sortBy]);
+  }, [plots, searchTerm, statusFilter, holdingAlertFilter, condoOnlyFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice, sortBy]);
 
   // Aggregate stats for filtered plots
   const totalCostFiltered = useMemo(() => filteredPlots.reduce((sum, p) => sum + (Number(p.totalCost) || 0), 0), [filteredPlots]);
@@ -855,6 +881,26 @@ export const LandTable: React.FC<LandTableProps> = ({
                 </span>
               </button>
             )}
+
+            {/* Condominium / Juristic Person Quick Filter Chip */}
+            <button
+              type="button"
+              onClick={() => setCondoOnlyFilter((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer border ${
+                condoOnlyFilter
+                  ? 'bg-cyan-500 text-slate-950 font-bold border-cyan-400 shadow-md shadow-cyan-950/40 ring-1 ring-cyan-300'
+                  : 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30 hover:bg-cyan-500/20'
+              }`}
+              title="กรองเฉพาะคอนโดมิเนียม / ห้องชุด หรือรายการที่มีข้อมูลนิติบุคคลอาคารชุด"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>คอนโด / นิติบุคคล</span>
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold ${
+                condoOnlyFilter ? 'bg-slate-900 text-cyan-300' : 'bg-slate-900/80 text-cyan-300'
+              }`}>
+                {condoCount}
+              </span>
+            </button>
           </div>
 
           {/* Location Tags Row (Provinces and Districts) */}
@@ -1155,9 +1201,21 @@ export const LandTable: React.FC<LandTableProps> = ({
                       <h4 className="font-bold text-slate-100 text-base group-hover:text-emerald-400 transition-colors line-clamp-2">
                         {plot.title}
                       </h4>
+                      {isCondoOrJuristicPlot(plot) && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-cyan-300">
+                          <Building2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                          <span className="truncate">
+                            {[plot.condoInfo?.projectName, plot.condoInfo?.unitNumber ? `ห้อง ${plot.condoInfo.unitNumber}` : ''].filter(Boolean).join(' • ') || 'ห้องชุด / นิติบุคคลอาคารชุด'}
+                          </span>
+                          {plot.condoInfo?.juristicName && (
+                            <span className="text-indigo-300 truncate">• {plot.condoInfo.juristicName}</span>
+                          )}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-slate-400">
                         <span className="font-mono">
-                          โฉนด: <strong className="text-slate-200">{plot.primaryDeedNumber || '-'}</strong>
+                          {plot.condoInfo?.condoDeedNumber ? 'อ.ช. 2:' : 'โฉนด:'}{' '}
+                          <strong className="text-slate-200">{plot.condoInfo?.condoDeedNumber || plot.primaryDeedNumber || '-'}</strong>
                         </span>
                         {hasSubParcels && (
                           <span className="text-[11px] font-medium text-emerald-400">
@@ -1195,28 +1253,49 @@ export const LandTable: React.FC<LandTableProps> = ({
 
                     {/* Land Area Spec */}
                     <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div className="p-2.5 rounded-xl bg-slate-800/50 border border-slate-800">
-                        <span className="text-slate-400 block text-[11px]">ขนาดเนื้อที่</span>
-                        <span className="font-semibold text-slate-200 font-mono">
-                          {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
-                        </span>
-                        {plot.partiallySoldTotalSqWah && plot.partiallySoldTotalSqWah > 0 ? (
-                          <span className="text-[10px] text-amber-400 block mt-0.5">
-                            ขายไป: {formatThaiArea(plot.partiallySoldRai || 0, plot.partiallySoldNgan || 0, plot.partiallySoldSqWah || 0)}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-slate-800/50 border border-slate-800">
-                        <span className="text-slate-400 block text-[11px]">รวมตารางวา</span>
-                        <span className="font-semibold text-amber-400 font-mono">
-                          {Number(plot.totalSqWah ?? 0).toLocaleString('th-TH')} ตร.ว.
-                        </span>
-                        {plot.remainingSqWah !== undefined && plot.remainingSqWah !== null && plot.partiallySoldTotalSqWah && plot.partiallySoldTotalSqWah > 0 ? (
-                          <span className="text-[10px] text-emerald-400 font-semibold block mt-0.5">
-                            คงเหลือ {Number(plot.remainingSqWah).toLocaleString('th-TH')} ตร.ว.
-                          </span>
-                        ) : null}
-                      </div>
+                      {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0 ? (
+                        <>
+                          <div className="p-2.5 rounded-xl bg-slate-800/50 border border-slate-800">
+                            <span className="text-slate-400 block text-[11px]">พื้นที่ใช้สอยห้องชุด</span>
+                            <span className="font-semibold text-cyan-300 font-mono">
+                              {Number(plot.condoInfo?.usableAreaSqm).toLocaleString('th-TH')} ตร.ม.
+                            </span>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-slate-800/50 border border-slate-800">
+                            <span className="text-slate-400 block text-[11px]">ค่าส่วนกลางนิติฯ</span>
+                            <span className="font-semibold text-amber-400 font-mono">
+                              {calculateAnnualCommonFee(plot.condoInfo) > 0
+                                ? `${formatCurrency(calculateAnnualCommonFee(plot.condoInfo))}/ปี`
+                                : '-'}
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="p-2.5 rounded-xl bg-slate-800/50 border border-slate-800">
+                            <span className="text-slate-400 block text-[11px]">ขนาดเนื้อที่</span>
+                            <span className="font-semibold text-slate-200 font-mono">
+                              {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
+                            </span>
+                            {plot.partiallySoldTotalSqWah && plot.partiallySoldTotalSqWah > 0 ? (
+                              <span className="text-[10px] text-amber-400 block mt-0.5">
+                                ขายไป: {formatThaiArea(plot.partiallySoldRai || 0, plot.partiallySoldNgan || 0, plot.partiallySoldSqWah || 0)}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-slate-800/50 border border-slate-800">
+                            <span className="text-slate-400 block text-[11px]">รวมตารางวา</span>
+                            <span className="font-semibold text-amber-400 font-mono">
+                              {Number(plot.totalSqWah ?? 0).toLocaleString('th-TH')} ตร.ว.
+                            </span>
+                            {plot.remainingSqWah !== undefined && plot.remainingSqWah !== null && plot.partiallySoldTotalSqWah && plot.partiallySoldTotalSqWah > 0 ? (
+                              <span className="text-[10px] text-emerald-400 font-semibold block mt-0.5">
+                                คงเหลือ {Number(plot.remainingSqWah).toLocaleString('th-TH')} ตร.ว.
+                              </span>
+                            ) : null}
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* Financial Summary Highlight Box */}
@@ -1493,7 +1572,12 @@ export const LandTable: React.FC<LandTableProps> = ({
                             </div>
                             <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 min-w-0">
                               <span className="text-slate-300 shrink-0">{plot.landType}</span>
-                              {plot.notes && (
+                              {isCondoOrJuristicPlot(plot) && (
+                                <span className="text-cyan-400 truncate">
+                                  • {[plot.condoInfo?.unitNumber ? `ห้อง ${plot.condoInfo.unitNumber}` : '', plot.condoInfo?.juristicName].filter(Boolean).join(' ') || 'นิติฯอาคารชุด'}
+                                </span>
+                              )}
+                              {!isCondoOrJuristicPlot(plot) && plot.notes && (
                                 <span className="text-slate-500 truncate">
                                   • {plot.notes}
                                 </span>
@@ -1509,7 +1593,9 @@ export const LandTable: React.FC<LandTableProps> = ({
                             <div className="text-[10.5px] text-slate-400 truncate">{plot.province}</div>
                             <div className="flex flex-wrap items-center gap-1.5 mt-1" onClick={(e) => e.stopPropagation()}>
                               <span className="font-mono text-[10px] text-slate-300 bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-700/80">
-                                โฉนด {plot.primaryDeedNumber || '-'}
+                                {plot.condoInfo?.condoDeedNumber
+                                  ? `อ.ช.2 ${plot.condoInfo.condoDeedNumber}`
+                                  : `โฉนด ${plot.primaryDeedNumber || '-'}`}
                                 {hasSubParcels && (
                                   <span className="ml-1 text-emerald-400 font-semibold">(+{plot.subParcels?.length})</span>
                                 )}
@@ -1529,17 +1615,32 @@ export const LandTable: React.FC<LandTableProps> = ({
                             </div>
                           </td>
 
-                          {/* Area Stacked: Rai-Ngan-Wah + Total SqWah */}
+                          {/* Area Stacked: Rai-Ngan-Wah / Condo Sq.m. */}
                           <td className="py-2.5 px-2.5 text-right font-mono whitespace-nowrap">
-                            <div className="text-slate-100 font-semibold">{formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}</div>
-                            <div className="text-[10.5px] text-amber-400 font-medium">
-                              {Number(plot.totalSqWah ?? 0).toLocaleString('th-TH')} ตร.ว.
-                            </div>
-                            {plot.partiallySoldTotalSqWah && plot.partiallySoldTotalSqWah > 0 ? (
-                              <div className="text-[10px] text-emerald-400 font-sans font-semibold">
-                                เหลือ {Number(plot.remainingSqWah ?? 0).toLocaleString('th-TH')} ตร.ว.
-                              </div>
-                            ) : null}
+                            {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0 ? (
+                              <>
+                                <div className="text-cyan-300 font-semibold">
+                                  {Number(plot.condoInfo?.usableAreaSqm).toLocaleString('th-TH')} ตร.ม.
+                                </div>
+                                {calculateAnnualCommonFee(plot.condoInfo) > 0 && (
+                                  <div className="text-[10px] text-amber-400 font-sans">
+                                    ส่วนกลาง {formatCurrency(calculateAnnualCommonFee(plot.condoInfo))}/ปี
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <div className="text-slate-100 font-semibold">{formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}</div>
+                                <div className="text-[10.5px] text-amber-400 font-medium">
+                                  {Number(plot.totalSqWah ?? 0).toLocaleString('th-TH')} ตร.ว.
+                                </div>
+                                {plot.partiallySoldTotalSqWah && plot.partiallySoldTotalSqWah > 0 ? (
+                                  <div className="text-[10px] text-emerald-400 font-sans font-semibold">
+                                    เหลือ {Number(plot.remainingSqWah ?? 0).toLocaleString('th-TH')} ตร.ว.
+                                  </div>
+                                ) : null}
+                              </>
+                            )}
                           </td>
 
                           <td className="py-2.5 px-2.5 text-right font-mono text-slate-200 whitespace-nowrap">
@@ -1789,9 +1890,9 @@ export const LandTable: React.FC<LandTableProps> = ({
                 <span className="font-mono text-emerald-400 font-semibold">{plotToDelete.primaryDeedNumber || '-'}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">เนื้อที่:</span>
+                <span className="text-slate-400">เนื้อที่ / พื้นที่:</span>
                 <span className="font-mono text-slate-200">
-                  {formatThaiArea(plotToDelete.rai, plotToDelete.ngan, plotToDelete.sqWah)} ({plotToDelete.totalSqWah} ตร.ว.)
+                  {formatAreaOrCondo(plotToDelete)}
                 </span>
               </div>
               <div className="flex justify-between border-t border-slate-800/80 pt-1.5 font-bold">
@@ -2235,8 +2336,15 @@ export const LandTable: React.FC<LandTableProps> = ({
                   </td>
                   <td className="py-1.5 px-2 border border-slate-300 overflow-hidden text-ellipsis">
                     <div className="font-bold text-black truncate">{plot.title}</div>
-                    {plot.primaryDeedNumber && (
-                      <div className="text-[9px] text-slate-600 font-mono">โฉนด: {plot.primaryDeedNumber}</div>
+                    {(plot.condoInfo?.condoDeedNumber || plot.primaryDeedNumber) && (
+                      <div className="text-[9px] text-slate-600 font-mono">
+                        {plot.condoInfo?.condoDeedNumber ? `อ.ช.2: ${plot.condoInfo.condoDeedNumber}` : `โฉนด: ${plot.primaryDeedNumber}`}
+                      </div>
+                    )}
+                    {isCondoOrJuristicPlot(plot) && plot.condoInfo?.juristicName && (
+                      <div className="text-[8.5px] text-slate-700 truncate">
+                        นิติฯ: {plot.condoInfo.juristicName}
+                      </div>
                     )}
                   </td>
                   <td className="py-1.5 px-1.5 border border-slate-300 text-slate-800 text-[9px] overflow-hidden text-ellipsis">
@@ -2246,7 +2354,7 @@ export const LandTable: React.FC<LandTableProps> = ({
                     {plot.landType || '-'}
                   </td>
                   <td className="py-1.5 px-1.5 border border-slate-300 text-right font-mono whitespace-nowrap">
-                    {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
+                    {formatAreaOrCondo(plot)}
                   </td>
                   <td className="py-1.5 px-1.5 border border-slate-300 text-right font-mono whitespace-nowrap">
                     {formatCurrency(plot.purchasePrice)}

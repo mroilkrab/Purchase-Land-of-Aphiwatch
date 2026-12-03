@@ -42,13 +42,45 @@ export interface LandPlotImage {
 
 export type LandStatus = 'holding' | 'for_sale' | 'sold' | 'consignment'; // ถือครอง, กำลังประกาศขาย, ขายแล้ว, ขายฝาก
 
+export type CondoOwnershipQuota = 'thai' | 'foreign'; // โควตาคนไทย / โควตาต่างชาติ
+export type DebtFreeCertStatus = 'not_requested' | 'requested' | 'issued'; // ใบปลอดหนี้ค่าส่วนกลาง
+
+export interface CondoInfo {
+  // ข้อมูลห้องชุด / อาคารชุด (อ.ช. 2)
+  projectName?: string; // ชื่อโครงการคอนโดมิเนียม
+  buildingOrTower?: string; // อาคาร / ตึก (เช่น อาคาร A, Tower 1)
+  floorNumber?: string; // ชั้นที่
+  unitNumber?: string; // เลขที่ห้องชุด
+  condoDeedNumber?: string; // เลขที่หนังสือกรรมสิทธิ์ห้องชุด (อ.ช. 2)
+  usableAreaSqm?: number; // พื้นที่ใช้สอย (ตร.ม.)
+  pricePerSqm?: number; // ราคาเฉลี่ยต่อ ตร.ม. (คำนวณอัตโนมัติ)
+  roomLayout?: string; // รูปแบบห้อง (เช่น Studio, 1 Bed, 2 Bed, Penthouse)
+  parkingRights?: string; // สิทธิ์ที่จอดรถ (เช่น 1 คัน Fixed / หมุนเวียน)
+  ownershipQuota?: CondoOwnershipQuota; // สัดส่วนโควตาการถือครอง (ไทย / ต่างชาติ)
+  monthlyRentIncome?: number; // ค่าเช่าคาดหวังหรือได้รับต่อเดือน (บาท)
+
+  // ข้อมูลนิติบุคคลอาคารชุด (Condominium Juristic Person)
+  juristicName?: string; // ชื่อนิติบุคคลอาคารชุด
+  juristicRegNumber?: string; // เลขทะเบียนนิติบุคคลอาคารชุด
+  juristicManagerName?: string; // ชื่อผู้จัดการนิติบุคคล / นิติฯ ผู้ดูแล
+  juristicPhone?: string; // เบอร์โทรศัพท์สำนักงานนิติบุคคล
+  juristicEmail?: string; // อีเมล / Line ติดต่อนิติบุคคล
+  commonFeePerSqm?: number; // ค่าส่วนกลาง (บาท/ตร.ม./เดือน)
+  annualCommonFee?: number; // ค่าส่วนกลางรวมต่อปี (บาท)
+  commonFeePaidUntil?: string; // ชำระค่าส่วนกลางถึงวันที่/งวด
+  sinkingFundPaid?: number; // เงินกองทุนส่วนกลาง (Sinking Fund) ที่ชำระแล้ว (บาท)
+  debtFreeCertStatus?: DebtFreeCertStatus; // สถานะใบปลอดหนี้ค่าส่วนกลาง
+  debtFreeCertDate?: string; // วันที่ออก/หมดอายุใบปลอดหนี้
+  juristicNotes?: string; // หมายเหตุนิติบุคคล / ข้อกำหนดอาคารชุด
+}
+
 export interface LandPlot {
   id: string;
   orderNumber: number; // ลำดับ
   purchaseDate: string; // วันที่ซื้อ เช่น "23/3/2569"
   saleDate: string; // วันที่ขาย เช่น "ขายแล้ว" หรือ "18/2/2568"
   title: string; // รายละเอียดที่ดิน
-  landType: string; // ประเภท: ที่ดินเปล่า, ขายฝาก, น.ส.3, บ้านพร้อมที่ดิน, ที่ดินเปล่า (แบ่งโฉนด), อาคารพาณิชย์
+  landType: string; // ประเภท: ที่ดินเปล่า, ขายฝาก, น.ส.3, บ้านพร้อมที่ดิน, ที่ดินเปล่า (แบ่งโฉนด), อาคารพาณิชย์, คอนโดมิเนียม / ห้องชุด
   subdistrict: string; // ตำบล/แขวง
   district: string; // อำเภอ/เขต
   province: string; // จังหวัด
@@ -73,6 +105,10 @@ export interface LandPlot {
   
   // Sub parcels (โฉนดย่อยในแปลงเดียวกัน)
   subParcels?: SubParcel[];
+
+  // ข้อมูลคอนโดมิเนียม & นิติบุคคลอาคารชุด
+  isCondoOrJuristic?: boolean;
+  condoInfo?: CondoInfo;
   
   // Costs & Valuation (ราคาและการลงทุน)
   pricePerRai: number; // ไร่ละ

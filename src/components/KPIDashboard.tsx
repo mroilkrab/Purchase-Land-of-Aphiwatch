@@ -28,11 +28,13 @@ import {
   Loader2,
   Check,
   X,
-  Sliders
+  Sliders,
+  Building2
 } from 'lucide-react';
 import { LandPlot, KPIStats, PortfolioSettings } from '../types/land';
 import { formatCurrency, formatThaiArea, calculatePlotHoldingInfo, HoldingPeriodInfo } from '../services/storage';
 import { triggerPrint } from '../utils/print';
+import { isCondoOrJuristicPlot, calculateAnnualCommonFee, formatAreaOrCondo } from '../utils/condo';
 
 interface KPIDashboardProps {
   plots: LandPlot[];
@@ -127,12 +129,20 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
     let soldCount = 0;
     let holdingCount = 0;
     let forSaleCount = 0;
+    let condoCount = 0;
+    let totalUsableSqm = 0;
+    let totalAnnualCommonFee = 0;
 
     dashboardPrintPlots.forEach((p) => {
       totalCost += Number(p.totalCost) || 0;
       totalPurchase += Number(p.purchasePrice) || 0;
       totalTarget += Number(p.targetSalePrice) || 0;
       totalSqWah += Number(p.totalSqWah) || 0;
+      if (isCondoOrJuristicPlot(p)) {
+        condoCount++;
+        totalUsableSqm += Number(p.condoInfo?.usableAreaSqm) || 0;
+        totalAnnualCommonFee += calculateAnnualCommonFee(p.condoInfo);
+      }
       if (p.status === 'sold') soldCount++;
       else if (p.status === 'for_sale') forSaleCount++;
       else holdingCount++;
@@ -151,10 +161,47 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
       soldCount,
       holdingCount,
       forSaleCount,
+      condoCount,
+      totalUsableSqm,
+      totalAnnualCommonFee,
       expectedGain,
       roi,
     };
   }, [dashboardPrintPlots]);
+
+  // Condominium & Juristic Person portfolio stats
+  const condoStats = useMemo(() => {
+    const condoPlots = plots.filter((p) => isCondoOrJuristicPlot(p));
+    let totalUsableSqm = 0;
+    let totalAnnualCommonFee = 0;
+    let totalMonthlyRent = 0;
+    let totalCondoCost = 0;
+    let issuedDebtFreeCount = 0;
+    let pendingDebtFreeCount = 0;
+
+    condoPlots.forEach((p) => {
+      totalUsableSqm += Number(p.condoInfo?.usableAreaSqm) || 0;
+      totalAnnualCommonFee += calculateAnnualCommonFee(p.condoInfo);
+      totalMonthlyRent += Number(p.condoInfo?.monthlyRentIncome) || 0;
+      totalCondoCost += Number(p.totalCost) || 0;
+      if (p.condoInfo?.debtFreeCertStatus === 'issued') {
+        issuedDebtFreeCount++;
+      } else if (p.status !== 'sold') {
+        pendingDebtFreeCount++;
+      }
+    });
+
+    return {
+      condoPlots,
+      count: condoPlots.length,
+      totalUsableSqm,
+      totalAnnualCommonFee,
+      totalMonthlyRent,
+      totalCondoCost,
+      issuedDebtFreeCount,
+      pendingDebtFreeCount,
+    };
+  }, [plots]);
 
   const handlePrint = () => {
     setIsPrintModalOpen(false);
@@ -506,6 +553,60 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
         </div>
       </div>
 
+      {/* Condominium & Juristic Person Portfolio Strip (shown when condo/juristic units exist) */}
+      {condoStats.count > 0 && (
+        <div className="p-4 sm:p-5 rounded-xl bg-slate-900/85 border border-cyan-500/30 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm font-bold text-white">
+                  พอร์ตคอนโดมิเนียม &amp; นิติบุคคลอาคารชุด
+                </h3>
+                <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[11px] font-bold font-mono">
+                  {condoStats.count} ยูนิต
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                มูลค่าลงทุนคอนโดรวม {formatCurrency(condoStats.totalCondoCost)} • ใบปลอดหนี้พร้อมโอน {condoStats.issuedDebtFreeCount} ห้อง
+                {condoStats.pendingDebtFreeCount > 0 ? ` • รอ/ยังไม่ขอใบปลอดหนี้ ${condoStats.pendingDebtFreeCount} ห้อง` : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
+              <span className="text-[10px] text-slate-400 block">พื้นที่ใช้สอยรวม</span>
+              <span className="font-mono font-bold text-cyan-300">
+                {condoStats.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.
+              </span>
+            </div>
+            <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
+              <span className="text-[10px] text-slate-400 block">ค่าส่วนกลางนิติฯ/ปี</span>
+              <span className="font-mono font-bold text-amber-300">
+                {formatCurrency(condoStats.totalAnnualCommonFee)}
+              </span>
+            </div>
+            <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800">
+              <span className="text-[10px] text-slate-400 block">รายรับค่าเช่า/เดือน</span>
+              <span className="font-mono font-bold text-emerald-400">
+                {condoStats.totalMonthlyRent > 0 ? formatCurrency(condoStats.totalMonthlyRent) : '-'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onNavigateToTable}
+              className="px-3 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+            >
+              <span>ดูในตาราง</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Analytics Charts & Breakdowns */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Province Breakdown */}
@@ -691,18 +792,32 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
                 >
                   <td className="py-3 px-3 font-mono text-slate-400">{plot.orderNumber}</td>
                   <td className="py-3 px-3">
-                    <div className="font-medium text-slate-200">{plot.title}</div>
+                    <div className="font-medium text-slate-200 flex items-center gap-1.5 flex-wrap">
+                      <span>{plot.title}</span>
+                      {isCondoOrJuristicPlot(plot) && (
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold">
+                          คอนโด/นิติฯ
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] text-slate-500">
-                      เลขที่ดิน: {plot.primaryDeedNumber || '-'} ({plot.landType})
+                      {isCondoOrJuristicPlot(plot) && plot.condoInfo?.condoDeedNumber
+                        ? `อ.ช. 2: ${plot.condoInfo.condoDeedNumber}`
+                        : `เลขที่ดิน: ${plot.primaryDeedNumber || '-'}`}{' '}
+                      ({plot.landType})
                     </div>
                   </td>
                   <td className="py-3 px-3 text-slate-300">
                     {plot.subdistrict}, {plot.district}, {plot.province}
                   </td>
                   <td className="py-3 px-3 text-slate-300 font-mono">
-                    {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
+                    {formatAreaOrCondo(plot)}
                     <span className="text-[10px] text-slate-500 block">
-                      ({plot.totalSqWah} ตร.ว.)
+                      {Number(plot.totalSqWah) > 0
+                        ? `(${plot.totalSqWah} ตร.ว.)`
+                        : plot.condoInfo?.unitNumber
+                        ? `ห้อง ${plot.condoInfo.unitNumber}${plot.condoInfo.floorNumber ? ` ชั้น ${plot.condoInfo.floorNumber}` : ''}`
+                        : ''}
                     </span>
                   </td>
                   <td className="py-3 px-3 text-right font-medium text-slate-100 font-mono">
@@ -1288,6 +1403,17 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
           </div>
         </div>
 
+        {dashboardPrintTotals.condoCount > 0 && (
+          <div className="mb-4 px-3 py-2 border border-slate-300 rounded-lg bg-white text-[10px] flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-slate-900">
+              ข้อมูลคอนโดมิเนียม / นิติบุคคลอาคารชุดในรายงาน: {dashboardPrintTotals.condoCount} ยูนิต
+            </span>
+            <span className="font-mono text-slate-800">
+              พื้นที่ใช้สอยรวม: <strong>{dashboardPrintTotals.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.</strong> • ค่าส่วนกลางนิติฯ รวม: <strong>{formatCurrency(dashboardPrintTotals.totalAnnualCommonFee)}/ปี</strong>
+            </span>
+          </div>
+        )}
+
         {/* Compact Analytics & Breakdown for Print */}
         <div className="grid grid-cols-2 gap-4 mb-5 text-[10px] avoid-break">
           {/* Province Breakdown */}
@@ -1361,13 +1487,17 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
                   </td>
                   <td className="py-1.5 px-2 border border-slate-300 truncate">
                     <span className="font-bold text-black">{plot.title}</span>
-                    {plot.primaryDeedNumber && <span className="text-[9px] text-slate-600 block font-mono">โฉนด {plot.primaryDeedNumber}</span>}
+                    {isCondoOrJuristicPlot(plot) && plot.condoInfo?.condoDeedNumber ? (
+                      <span className="text-[9px] text-slate-600 block font-mono">อ.ช. 2 {plot.condoInfo.condoDeedNumber}</span>
+                    ) : (
+                      plot.primaryDeedNumber && <span className="text-[9px] text-slate-600 block font-mono">โฉนด {plot.primaryDeedNumber}</span>
+                    )}
                   </td>
                   <td className="py-1.5 px-2 border border-slate-300 text-slate-800 truncate">
                     {plot.district || '-'}, {plot.province || '-'}
                   </td>
                   <td className="py-1.5 px-2 border border-slate-300 text-right font-mono">
-                    {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
+                    {formatAreaOrCondo(plot)}
                   </td>
                   <td className="py-1.5 px-2 border border-slate-300 text-right font-mono font-bold text-black">
                     {formatCurrency(plot.totalCost)}
@@ -1387,7 +1517,14 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
             <tfoot>
               <tr className="bg-slate-100 font-bold border-t-2 border-b border-slate-900 text-black">
                 <td colSpan={3} className="py-2 px-2 text-center border border-slate-300">รวมทั้งสิ้น</td>
-                <td className="py-2 px-2 text-right font-mono border border-slate-300">{formatThaiArea(dashboardPrintTotals.totalSqWah)}</td>
+                <td className="py-2 px-2 text-right font-mono border border-slate-300">
+                  {formatThaiArea(dashboardPrintTotals.totalSqWah)}
+                  {dashboardPrintTotals.totalUsableSqm > 0 && (
+                    <span className="block text-[8.5px] text-slate-700">
+                      + {dashboardPrintTotals.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.
+                    </span>
+                  )}
+                </td>
                 <td className="py-2 px-2 text-right font-mono font-extrabold border border-slate-300">{formatCurrency(dashboardPrintTotals.totalCost)}</td>
                 <td className="py-2 px-2 text-right font-mono font-extrabold text-emerald-900 border border-slate-300">{formatCurrency(dashboardPrintTotals.totalTarget)}</td>
                 <td className="py-2 px-1 text-center border border-slate-300">-</td>

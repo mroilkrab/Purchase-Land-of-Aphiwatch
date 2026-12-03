@@ -18,6 +18,7 @@ import {
 import { LandPlot, PortfolioSettings } from '../types/land';
 import { formatCurrency, formatThaiArea, calculatePlotHoldingInfo } from '../services/storage';
 import { triggerPrint } from '../utils/print';
+import { isCondoOrJuristicPlot, calculateAnnualCommonFee, getDebtFreeCertMeta, formatAreaOrCondo } from '../utils/condo';
 
 interface LandComparisonModalProps {
   plots: LandPlot[];
@@ -49,6 +50,8 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
     return ((target - p.totalCost) / p.totalCost) * 100;
   }));
 
+  const hasAnyCondo = plots.some((p) => isCondoOrJuristicPlot(p));
+
   const handlePrint = () => {
     triggerPrint(plots.length >= 3 ? 'landscape' : 'portrait');
   };
@@ -63,13 +66,19 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
       ['สถานะ', ...plots.map((p) => (p.status === 'sold' ? 'ขายแล้ว' : p.status === 'consignment' ? 'รับขายฝาก' : p.status === 'for_sale' ? 'กำลังประกาศขาย' : 'ถือครอง'))],
       ['ประเภทที่ดิน', ...plots.map((p) => p.landType || '-')],
       ['ที่ตั้ง (จังหวัด/อำเภอ)', ...plots.map((p) => `${p.province} / ${p.district}`)],
-      ['เลขที่ดิน / โฉนดหลัก', ...plots.map((p) => p.primaryDeedNumber || '-')],
-      ['ขนาดเนื้อที่รวม (ไร่-งาน-วา)', ...plots.map((p) => formatThaiArea(p.rai, p.ngan, p.sqWah))],
+      ['เลขที่ดิน / โฉนด / อ.ช. 2', ...plots.map((p) => p.condoInfo?.condoDeedNumber || p.primaryDeedNumber || '-')],
+      ['ขนาดเนื้อที่ / พื้นที่', ...plots.map((p) => formatAreaOrCondo(p))],
       ['เนื้อที่รวม (ตารางวา)', ...plots.map((p) => (p.totalSqWah || 0).toLocaleString('th-TH'))],
+      ...(hasAnyCondo
+        ? [
+            ['โครงการ / ห้องชุด / นิติบุคคลอาคารชุด', ...plots.map((p) => isCondoOrJuristicPlot(p) ? [p.condoInfo?.projectName, p.condoInfo?.unitNumber ? `ห้อง ${p.condoInfo.unitNumber}` : '', p.condoInfo?.juristicName].filter(Boolean).join(' • ') || 'คอนโด/นิติฯ' : '-')],
+            ['ค่าส่วนกลางนิติบุคคล (บาท/ปี)', ...plots.map((p) => { const fee = calculateAnnualCommonFee(p.condoInfo); return fee > 0 ? fee.toLocaleString('th-TH') : '-'; })],
+          ]
+        : []),
       ['ราคาซื้อที่ดิน (บาท)', ...plots.map((p) => p.purchasePrice.toLocaleString('th-TH'))],
       ['ค่าใช้จ่ายอื่น/ภาษี/รังวัด (บาท)', ...plots.map((p) => ((p.taxAndFees || 0) + (p.surveyCost || 0) + (p.otherExpenses || 0)).toLocaleString('th-TH'))],
       ['ต้นทุนรวมสุทธิทั้งสิ้น (บาท)', ...plots.map((p) => p.totalCost.toLocaleString('th-TH'))],
-      ['ต้นทุนเฉลี่ยต่อตารางวา (บาท)', ...plots.map((p) => (p.totalSqWah > 0 ? Math.round(p.totalCost / p.totalSqWah).toLocaleString('th-TH') : '-'))],
+      ['ต้นทุนเฉลี่ยต่อหน่วย', ...plots.map((p) => p.totalSqWah > 0 ? `${Math.round(p.totalCost / p.totalSqWah).toLocaleString('th-TH')} บ./ตร.ว.` : ((p.condoInfo?.usableAreaSqm || 0) > 0 ? `${Math.round(p.totalCost / Number(p.condoInfo?.usableAreaSqm)).toLocaleString('th-TH')} บ./ตร.ม.` : '-'))],
       ['ราคาตั้งใจขาย (KPI Target)', ...plots.map((p) => (p.targetSalePrice ? p.targetSalePrice.toLocaleString('th-TH') : '-'))],
       ['กำไรคาดหวัง (บาท)', ...plots.map((p) => (p.targetSalePrice && p.targetSalePrice > p.totalCost ? (p.targetSalePrice - p.totalCost).toLocaleString('th-TH') : '-'))],
       ['คาดการณ์ ROI (%)', ...plots.map((p) => {
@@ -222,20 +231,28 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
                   ))}
                 </tr>
 
-                {/* 3. Area Rai-Ngan-Wah */}
+                {/* 3. Area Rai-Ngan-Wah or Condo Sq.m. */}
                 <tr className="hover:bg-slate-900/40">
                   <td className="p-3 font-medium text-slate-400 sticky left-0 bg-slate-950/95 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.3)]">
-                    ขนาดเนื้อที่ (ไร่-งาน-วา)
+                    ขนาดเนื้อที่ / พื้นที่ใช้สอย
                   </td>
                   {plots.map((plot) => {
-                    const isLargest = plot.totalSqWah === highestAreaWah && plots.length > 1;
+                    const isLargest = plot.totalSqWah === highestAreaWah && highestAreaWah > 0 && plots.length > 1;
+                    const areaSqm = Number(plot.condoInfo?.usableAreaSqm) || 0;
+                    const isCondoUnitArea = (plot.totalSqWah || 0) === 0 && areaSqm > 0;
                     return (
                       <td key={plot.id} className="p-3 border-l border-slate-800/60">
                         <div className="font-mono font-semibold text-white">
-                          {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
+                          {isCondoUnitArea
+                            ? `${areaSqm.toLocaleString('th-TH')} ตร.ม.`
+                            : formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
                         </div>
                         <div className="text-xs text-slate-400 font-mono mt-0.5 flex items-center gap-1.5">
-                          <span>{plot.totalSqWah?.toLocaleString('th-TH')} ตารางวา</span>
+                          <span>
+                            {isCondoUnitArea
+                              ? (plot.condoInfo?.roomLayout || 'พื้นที่ห้องชุด')
+                              : `${plot.totalSqWah?.toLocaleString('th-TH')} ตารางวา`}
+                          </span>
                           {isLargest && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-400 bg-amber-500/15 px-1.5 py-0.2 rounded font-semibold border border-amber-500/20">
                               <Award className="w-2.5 h-2.5" /> ใหญ่ที่สุด
@@ -246,6 +263,59 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
                     );
                   })}
                 </tr>
+
+                {hasAnyCondo && (
+                  <>
+                    <tr className="hover:bg-slate-900/40">
+                      <td className="p-3 font-medium text-cyan-400 sticky left-0 bg-slate-950/95 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.3)]">
+                        คอนโด / นิติบุคคลอาคารชุด
+                      </td>
+                      {plots.map((plot) => {
+                        const c = plot.condoInfo;
+                        if (!isCondoOrJuristicPlot(plot)) {
+                          return <td key={plot.id} className="p-3 border-l border-slate-800/60 text-slate-500">-</td>;
+                        }
+                        const debtMeta = getDebtFreeCertMeta(c?.debtFreeCertStatus);
+                        return (
+                          <td key={plot.id} className="p-3 border-l border-slate-800/60 text-xs space-y-1">
+                            <div className="font-semibold text-cyan-300">
+                              {[c?.projectName, c?.unitNumber ? `ห้อง ${c.unitNumber}` : ''].filter(Boolean).join(' • ') || 'ห้องชุด'}
+                            </div>
+                            <div className="text-slate-300">{c?.juristicName || 'ไม่ระบุชื่อนิติบุคคล'}</div>
+                            <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold border ${debtMeta.badgeClass}`}>
+                              {debtMeta.shortLabel}
+                            </span>
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    <tr className="hover:bg-slate-900/40">
+                      <td className="p-3 font-medium text-slate-400 sticky left-0 bg-slate-950/95 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.3)]">
+                        ค่าส่วนกลางนิติฯ (บาท/ปี)
+                      </td>
+                      {plots.map((plot) => {
+                        const annualFee = calculateAnnualCommonFee(plot.condoInfo);
+                        return (
+                          <td key={plot.id} className="p-3 border-l border-slate-800/60 font-mono text-amber-300">
+                            {annualFee > 0 ? (
+                              <div>
+                                <span className="font-semibold">{formatCurrency(annualFee)}/ปี</span>
+                                {plot.condoInfo?.commonFeePerSqm ? (
+                                  <span className="text-[10px] text-slate-400 block">
+                                    ({plot.condoInfo.commonFeePerSqm} บ./ตร.ม./ด.)
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : (
+                              <span className="text-slate-500">-</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </>
+                )}
 
                 {/* 4. Purchase Price */}
                 <tr className="hover:bg-slate-900/40">
@@ -286,17 +356,24 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
                   ))}
                 </tr>
 
-                {/* 7. Cost per Sq.Wah */}
+                {/* 7. Cost per Sq.Wah or Sq.m. */}
                 <tr className="hover:bg-slate-900/40">
                   <td className="p-3 font-medium text-slate-400 sticky left-0 bg-slate-950/95 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.3)]">
-                    ต้นทุนเฉลี่ย / ตร.ว.
+                    ต้นทุนเฉลี่ย / ตร.ว. (หรือ ตร.ม.)
                   </td>
                   {plots.map((plot) => {
+                    const areaSqm = Number(plot.condoInfo?.usableAreaSqm) || 0;
+                    const isCondoSqm = plot.totalSqWah === 0 && areaSqm > 0;
                     const costPerWah = plot.totalSqWah > 0 ? Math.round(plot.totalCost / plot.totalSqWah) : 0;
-                    const isLowest = costPerWah === lowestCostPerWah && plots.length > 1;
+                    const costPerSqm = areaSqm > 0 ? Math.round(plot.totalCost / areaSqm) : 0;
+                    const isLowest = !isCondoSqm && costPerWah === lowestCostPerWah && lowestCostPerWah !== Infinity && plots.length > 1;
                     return (
                       <td key={plot.id} className="p-3 border-l border-slate-800/60 font-mono">
-                        <span className="font-bold text-slate-100">{costPerWah.toLocaleString('th-TH')} ฿/ตร.ว.</span>
+                        <span className="font-bold text-slate-100">
+                          {isCondoSqm
+                            ? `${costPerSqm.toLocaleString('th-TH')} ฿/ตร.ม.`
+                            : `${costPerWah.toLocaleString('th-TH')} ฿/ตร.ว.`}
+                        </span>
                         {isLowest && (
                           <div className="mt-1">
                             <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded-full font-semibold border border-emerald-500/30">
@@ -521,29 +598,46 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
               ))}
             </tr>
             <tr>
-              <td className="p-2 font-bold bg-gray-50 border-r border-black">เลขโฉนด / เอกสารสิทธิ์</td>
+              <td className="p-2 font-bold bg-gray-50 border-r border-black">เลขโฉนด / อ.ช. 2</td>
               {plots.map((p) => (
                 <td key={p.id} className="p-2 border-r last:border-r-0 border-black font-mono">
-                  {p.primaryDeedNumber || '-'}
+                  {p.condoInfo?.condoDeedNumber || p.primaryDeedNumber || '-'}
                 </td>
               ))}
             </tr>
             <tr>
-              <td className="p-2 font-bold bg-gray-50 border-r border-black">ขนาดเนื้อที่ (ไร่-งาน-ตร.ว.)</td>
+              <td className="p-2 font-bold bg-gray-50 border-r border-black">ขนาดเนื้อที่ / พื้นที่</td>
               {plots.map((p) => (
                 <td key={p.id} className="p-2 border-r last:border-r-0 border-black font-semibold">
-                  {formatThaiArea(p.rai, p.ngan, p.sqWah)}
+                  {formatAreaOrCondo(p)}
                 </td>
               ))}
             </tr>
-            <tr>
-              <td className="p-2 font-bold bg-gray-50 border-r border-black">เนื้อที่รวม (ตารางวา)</td>
-              {plots.map((p) => (
-                <td key={p.id} className="p-2 border-r last:border-r-0 border-black font-mono">
-                  {(p.totalSqWah || 0).toLocaleString('th-TH')} ตร.ว.
-                </td>
-              ))}
-            </tr>
+            {hasAnyCondo && (
+              <>
+                <tr>
+                  <td className="p-2 font-bold bg-gray-50 border-r border-black">คอนโด / นิติบุคคล</td>
+                  {plots.map((p) => (
+                    <td key={p.id} className="p-2 border-r last:border-r-0 border-black">
+                      {isCondoOrJuristicPlot(p)
+                        ? [p.condoInfo?.projectName, p.condoInfo?.unitNumber ? `ห้อง ${p.condoInfo.unitNumber}` : '', p.condoInfo?.juristicName].filter(Boolean).join(' • ') || 'ห้องชุด'
+                        : '-'}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="p-2 font-bold bg-gray-50 border-r border-black">ค่าส่วนกลางนิติฯ (ต่อปี)</td>
+                  {plots.map((p) => {
+                    const annualFee = calculateAnnualCommonFee(p.condoInfo);
+                    return (
+                      <td key={p.id} className="p-2 border-r last:border-r-0 border-black font-mono">
+                        {annualFee > 0 ? `${annualFee.toLocaleString('th-TH')} บาท/ปี` : '-'}
+                      </td>
+                    );
+                  })}
+                </tr>
+              </>
+            )}
             <tr>
               <td className="p-2 font-bold bg-gray-50 border-r border-black">ราคาซื้อที่ดิน</td>
               {plots.map((p) => (
@@ -569,10 +663,14 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
               ))}
             </tr>
             <tr>
-              <td className="p-2 font-bold bg-gray-50 border-r border-black">ต้นทุนเฉลี่ยต่อตารางวา</td>
+              <td className="p-2 font-bold bg-gray-50 border-r border-black">ต้นทุนเฉลี่ยต่อหน่วย</td>
               {plots.map((p) => (
                 <td key={p.id} className="p-2 border-r last:border-r-0 border-black font-mono">
-                  {p.totalSqWah > 0 ? `${Math.round(p.totalCost / p.totalSqWah).toLocaleString('th-TH')} บาท/ตร.ว.` : '-'}
+                  {p.totalSqWah > 0
+                    ? `${Math.round(p.totalCost / p.totalSqWah).toLocaleString('th-TH')} บาท/ตร.ว.`
+                    : (p.condoInfo?.usableAreaSqm || 0) > 0
+                    ? `${Math.round(p.totalCost / Number(p.condoInfo?.usableAreaSqm)).toLocaleString('th-TH')} บาท/ตร.ม.`
+                    : '-'}
                 </td>
               ))}
             </tr>

@@ -1,5 +1,6 @@
 import { LandPlot, PortfolioSettings, KPIStats } from '../types/land';
 import { INITIAL_LAND_PLOTS, DEFAULT_SETTINGS } from '../data/defaultLandData';
+import { formatCondoSummaryForExport } from '../utils/condo';
 import { 
   savePlotsToIndexedDB, 
   loadPlotsFromIndexedDB, 
@@ -228,6 +229,12 @@ export const exportToCsvFile = (plots: LandPlot[], settings: PortfolioSettings) 
   lines.push(headers.map((h) => `"${h}"`).join(','));
 
   plots.forEach((p) => {
+    const condoSummary = formatCondoSummaryForExport(p);
+    const baseNotes = (p.notes || '').trim();
+    const exportNotes = condoSummary && !baseNotes.includes('[คอนโด/นิติฯ:')
+      ? [baseNotes, condoSummary].filter(Boolean).join(' ')
+      : baseNotes;
+
     if (p.subParcels && p.subParcels.length > 1) {
       const first = p.subParcels[0];
       lines.push([
@@ -262,7 +269,7 @@ export const exportToCsvFile = (plots: LandPlot[], settings: PortfolioSettings) 
         p.soldPrice || '',
         p.commissionFee || '',
         p.netReceived || '',
-        `"${(p.notes || '').replace(/"/g, '""')}"`,
+        `"${exportNotes.replace(/"/g, '""')}"`,
       ].join(','));
 
       for (let i = 1; i < p.subParcels.length; i++) {
@@ -335,7 +342,7 @@ export const exportToCsvFile = (plots: LandPlot[], settings: PortfolioSettings) 
         p.soldPrice || '',
         p.commissionFee || '',
         p.netReceived || '',
-        `"${(p.notes || '').replace(/"/g, '""')}"`,
+        `"${exportNotes.replace(/"/g, '""')}"`,
       ].join(','));
     }
   });

@@ -22,14 +22,21 @@ import {
   Scale,
   ShieldCheck,
   Receipt,
-  Camera
+  Camera,
+  Building2,
+  Phone,
+  Users,
+  Car,
+  Key,
+  FileCheck
 } from 'lucide-react';
-import { LandPlot, SubParcel, LandPlotImage, LandStatus, LandTaxUsageType } from '../types/land';
+import { LandPlot, SubParcel, LandPlotImage, LandStatus, LandTaxUsageType, CondoInfo, CondoOwnershipQuota, DebtFreeCertStatus } from '../types/land';
 import { formatThaiArea, formatCurrency } from '../services/storage';
 import { compressImageForStorage } from '../services/dbStorage';
 import { calculateLandTax, inferDefaultTaxUsage, TAX_USAGE_CONFIGS } from '../services/landTax';
 import { SnapDeedCameraModal } from './SnapDeedCameraModal';
 import { triggerPrint } from '../utils/print';
+import { isCondoType, isCondoOrJuristicPlot, calculateAnnualCommonFee, getDebtFreeCertMeta, getOwnershipQuotaLabel, formatAreaOrCondo } from '../utils/condo';
 
 interface LandFormModalProps {
   isOpen: boolean;
@@ -128,6 +135,8 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
         taxUsageType: data.taxUsageType,
         isIndividualOwner: data.isIndividualOwner !== false,
         vacantConsecutiveYears: Number(data.vacantConsecutiveYears) || 0,
+        isCondoOrJuristic: Boolean(data.isCondoOrJuristic || isCondoOrJuristicPlot(data)),
+        condoInfo: data.condoInfo ? { ...data.condoInfo } : {},
       };
     }
     return {
@@ -169,6 +178,8 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
       images: [],
       isIndividualOwner: true,
       vacantConsecutiveYears: 0,
+      isCondoOrJuristic: false,
+      condoInfo: {},
     };
   };
 
@@ -208,6 +219,19 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
     const pricePerSqWah = totalSqWah > 0 ? Math.round(purchasePrice / totalSqWah) : 0;
     const pricePerRai = totalRai > 0 ? Math.round(purchasePrice / totalRai) : 0;
 
+    // Condo auto calculations
+    const nextCondo: CondoInfo = { ...(current.condoInfo || {}) };
+    const areaSqm = Number(nextCondo.usableAreaSqm) || 0;
+    const feePerSqm = Number(nextCondo.commonFeePerSqm) || 0;
+    if (areaSqm > 0) {
+      nextCondo.pricePerSqm = Math.round(purchasePrice / areaSqm);
+    } else {
+      nextCondo.pricePerSqm = 0;
+    }
+    if (feePerSqm > 0 && areaSqm > 0) {
+      nextCondo.annualCommonFee = Math.round(feePerSqm * areaSqm * 12);
+    }
+
     // Sales net calculation
     const soldPrice = Number(current.soldPrice) || 0;
     const commissionFee = Number(current.commissionFee) || 0;
@@ -215,6 +239,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
 
     setFormData({
       ...current,
+      condoInfo: nextCondo,
       totalSqWah,
       totalRai: Number(totalRai.toFixed(4)),
       totalCost,
@@ -223,6 +248,42 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
       netReceived,
     });
   };
+
+  const updateCondoInfo = (updates: Partial<CondoInfo>) => {
+    const nextCondo: CondoInfo = { ...(formData.condoInfo || {}), ...updates };
+    const purchasePrice = Number(formData.purchasePrice) || 0;
+    const areaSqm = Number(nextCondo.usableAreaSqm) || 0;
+    const feePerSqm = Number(nextCondo.commonFeePerSqm) || 0;
+
+    if (areaSqm > 0) {
+      nextCondo.pricePerSqm = Math.round(purchasePrice / areaSqm);
+    } else {
+      nextCondo.pricePerSqm = 0;
+    }
+
+    if (updates.annualCommonFee === undefined && feePerSqm > 0 && areaSqm > 0) {
+      nextCondo.annualCommonFee = Math.round(feePerSqm * areaSqm * 12);
+    }
+
+    setFormData({
+      ...formData,
+      isCondoOrJuristic: true,
+      condoInfo: nextCondo,
+    });
+  };
+
+  const showCondoSection = Boolean(formData.isCondoOrJuristic || isCondoType(formData.landType));
+  const condoData = formData.condoInfo || {};
+  const computedAnnualCommonFee = calculateAnnualCommonFee(condoData);
+  const computedMonthlyCommonFee = computedAnnualCommonFee > 0 ? Math.round(computedAnnualCommonFee / 12) : 0;
+  const computedPricePerSqm =
+    (Number(condoData.usableAreaSqm) || 0) > 0
+      ? Math.round((Number(formData.purchasePrice) || 0) / Number(condoData.usableAreaSqm))
+      : 0;
+  const grossRentalYield =
+    (Number(condoData.monthlyRentIncome) || 0) > 0 && ((Number(formData.totalCost) || Number(formData.purchasePrice) || 0) > 0)
+      ? ((Number(condoData.monthlyRentIncome) * 12) / (Number(formData.totalCost) || Number(formData.purchasePrice))) * 100
+      : 0;
 
   const handleSubParcelAdd = () => {
     const newSp: SubParcel = {
@@ -505,12 +566,22 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                 <label className="block text-xs text-slate-400 mb-1">ประเภทเอกสารสิทธิ์ / ที่ดิน</label>
                 <select
                   value={formData.landType || 'ที่ดินเปล่า'}
-                  onChange={(e) => setFormData({ ...formData, landType: e.target.value })}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    const condoFlag = isCondoType(nextType);
+                    setFormData({
+                      ...formData,
+                      landType: nextType,
+                      isCondoOrJuristic: condoFlag ? true : formData.isCondoOrJuristic,
+                    });
+                  }}
                   className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
                 >
                   <option value="ที่ดินเปล่า">ที่ดินเปล่า</option>
                   <option value="ที่ดินเปล่า (แบ่งโฉนด)">ที่ดินเปล่า (แบ่งโฉนด)</option>
                   <option value="บ้านพร้อมที่ดิน">บ้านพร้อมที่ดิน</option>
+                  <option value="คอนโดมิเนียม / ห้องชุด">คอนโดมิเนียม / ห้องชุด</option>
+                  <option value="ห้องชุดพาณิชย์">ห้องชุดพาณิชย์</option>
                   <option value="ขายฝาก">ขายฝาก</option>
                   <option value="น.ส.3">น.ส.3</option>
                   <option value="อาคารพาณิชย์/ตึกแถว">อาคารพาณิชย์/ตึกแถว</option>
@@ -619,13 +690,389 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                 />
               </div>
             </div>
+
+            {/* Toggle for Condo / Juristic Person section */}
+            <div className="pt-2">
+              <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-cyan-500/40 cursor-pointer select-none transition-colors">
+                <input
+                  type="checkbox"
+                  checked={showCondoSection}
+                  onChange={(e) => setFormData({ ...formData, isCondoOrJuristic: e.target.checked })}
+                  className="w-4 h-4 rounded text-cyan-500 bg-slate-800 border-slate-600 focus:ring-0"
+                />
+                <Building2 className="w-4 h-4 text-cyan-400" />
+                <span className="text-xs font-semibold text-slate-200">
+                  บันทึกข้อมูลคอนโดมิเนียม / ห้องชุด &amp; นิติบุคคลอาคารชุด (อ.ช.2 / ค่าส่วนกลาง / ใบปลอดหนี้)
+                </span>
+              </label>
+            </div>
           </div>
+
+          {/* Section 1.5: Condominium & Juristic Person Section */}
+          {showCondoSection && (
+            <div className="space-y-4 pt-4 border-t border-slate-800">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
+                  <Building2 className="w-4 h-4" /> ข้อมูลคอนโดมิเนียม &amp; นิติบุคคลอาคารชุด (Condominium &amp; Juristic Person)
+                </h3>
+                <span className="text-[11px] text-slate-400">
+                  รองรับหนังสือกรรมสิทธิ์ห้องชุด (อ.ช.2) ค่าส่วนกลาง และผู้จัดการนิติบุคคล
+                </span>
+              </div>
+
+              {/* Sub-card A: Condo Unit Specs */}
+              <div className="p-4 rounded-xl bg-slate-950/60 border border-cyan-500/25 space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <span className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                    <Key className="w-3.5 h-3.5" /> ก. ข้อมูลห้องชุด / อาคารชุด (อ.ช. 2)
+                  </span>
+                  {computedPricePerSqm > 0 && (
+                    <span className="text-[11px] font-mono font-semibold text-emerald-400">
+                      เฉลี่ย {computedPricePerSqm.toLocaleString('th-TH')} บาท/ตร.ม.
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-5">
+                    <label className="block text-xs text-slate-400 mb-1">ชื่อโครงการคอนโดมิเนียม</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น Life Asoke Rama 9, Noble BE19"
+                      value={condoData.projectName || ''}
+                      onChange={(e) => updateCondoInfo({ projectName: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">อาคาร / ตึก</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น อาคาร A, Tower B"
+                      value={condoData.buildingOrTower || ''}
+                      onChange={(e) => updateCondoInfo({ buildingOrTower: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs text-slate-400 mb-1">ชั้นที่</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น 18"
+                      value={condoData.floorNumber || ''}
+                      onChange={(e) => updateCondoInfo({ floorNumber: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs text-slate-400 mb-1">เลขที่ห้องชุด</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น 188/45"
+                      value={condoData.unitNumber || ''}
+                      onChange={(e) => updateCondoInfo({ unitNumber: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-slate-400">เลขที่ อ.ช. 2 (กรรมสิทธิ์ห้องชุด)</label>
+                      {condoData.condoDeedNumber && (
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, primaryDeedNumber: condoData.condoDeedNumber })}
+                          className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
+                        >
+                          คัดลอกไปโฉนดหลัก
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="เช่น 456/2564"
+                      value={condoData.condoDeedNumber || ''}
+                      onChange={(e) => updateCondoInfo({ condoDeedNumber: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">พื้นที่ใช้สอย (ตร.ม.)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="เช่น 35.5"
+                      value={condoData.usableAreaSqm ?? ''}
+                      onChange={(e) =>
+                        updateCondoInfo({
+                          usableAreaSqm: e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-cyan-300 focus:outline-none focus:border-cyan-500 font-mono font-bold"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">รูปแบบห้อง</label>
+                    <select
+                      value={condoData.roomLayout || ''}
+                      onChange={(e) => updateCondoInfo({ roomLayout: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+                    >
+                      <option value="">-- เลือกรูปแบบ --</option>
+                      <option value="Studio">Studio (สตูดิโอ)</option>
+                      <option value="1 Bedroom">1 Bedroom (1 ห้องนอน)</option>
+                      <option value="1 Bedroom Plus">1 Bedroom Plus</option>
+                      <option value="2 Bedrooms">2 Bedrooms (2 ห้องนอน)</option>
+                      <option value="3 Bedrooms+">3 Bedrooms ขึ้นไป</option>
+                      <option value="Duplex / Loft">Duplex / Loft</option>
+                      <option value="Penthouse">Penthouse</option>
+                      <option value="ห้องชุดพาณิชย์ / ร้านค้า">ห้องชุดพาณิชย์ / ร้านค้า</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs text-slate-400 mb-1">โควตาถือครอง</label>
+                    <select
+                      value={condoData.ownershipQuota || 'thai'}
+                      onChange={(e) => updateCondoInfo({ ownershipQuota: e.target.value as CondoOwnershipQuota })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+                    >
+                      <option value="thai">โควตาไทย (51%)</option>
+                      <option value="foreign">โควตาต่างชาติ (49%)</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-6">
+                    <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
+                      <Car className="w-3 h-3 text-slate-400" /> สิทธิ์ที่จอดรถ (Parking Rights)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="เช่น 1 คัน (ไม่ประจำช่อง) หรือ 2 คัน Fixed"
+                      value={condoData.parkingRights || ''}
+                      onChange={(e) => updateCondoInfo({ parkingRights: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-6">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-slate-400">ค่าเช่าคาดหวัง/รับจริง (บาท/เดือน)</label>
+                      {grossRentalYield > 0 && (
+                        <span className="text-[10px] font-mono font-bold text-emerald-400">
+                          Gross Yield ~{grossRentalYield.toFixed(2)}%/ปี
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="เช่น 18000"
+                      value={condoData.monthlyRentIncome ?? ''}
+                      onChange={(e) =>
+                        updateCondoInfo({
+                          monthlyRentIncome: e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-emerald-300 focus:outline-none focus:border-cyan-500 font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Sub-card B: Juristic Person */}
+              <div className="p-4 rounded-xl bg-slate-950/60 border border-indigo-500/25 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-slate-800 pb-2">
+                  <span className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5" /> ข. ข้อมูลนิติบุคคลอาคารชุด (Condominium Juristic Person)
+                  </span>
+                  {computedAnnualCommonFee > 0 && (
+                    <span className="text-[11px] font-mono font-semibold text-amber-300">
+                      ค่าส่วนกลาง: {computedMonthlyCommonFee.toLocaleString('th-TH')} บ./เดือน • {computedAnnualCommonFee.toLocaleString('th-TH')} บ./ปี
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-6">
+                    <label className="block text-xs text-slate-400 mb-1">ชื่อนิติบุคคลอาคารชุด</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น นิติบุคคลอาคารชุด ไลฟ์ อโศก พระราม 9"
+                      value={condoData.juristicName || ''}
+                      onChange={(e) => updateCondoInfo({ juristicName: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">เลขทะเบียนนิติบุคคลอาคารชุด</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น นบ. 01075..."
+                      value={condoData.juristicRegNumber || ''}
+                      onChange={(e) => updateCondoInfo({ juristicRegNumber: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">ผู้จัดการนิติบุคคล / ผู้ดูแล</label>
+                    <input
+                      type="text"
+                      placeholder="ชื่อผู้จัดการอาคาร"
+                      value={condoData.juristicManagerName || ''}
+                      onChange={(e) => updateCondoInfo({ juristicManagerName: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
+                      <Phone className="w-3 h-3 text-slate-400" /> เบอร์โทรศัพท์สำนักงานนิติบุคคล
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="เช่น 02-123-4567"
+                      value={condoData.juristicPhone || ''}
+                      onChange={(e) => updateCondoInfo({ juristicPhone: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs text-slate-400 mb-1">อีเมล / Line Official นิติบุคคล</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น juristic@condo.com หรือ @lineid"
+                      value={condoData.juristicEmail || ''}
+                      onChange={(e) => updateCondoInfo({ juristicEmail: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs text-slate-400 mb-1">เงินกองทุนแรกเข้า (Sinking Fund / บาท)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="เช่น 25000"
+                      value={condoData.sinkingFundPaid ?? ''}
+                      onChange={(e) =>
+                        updateCondoInfo({
+                          sinkingFundPaid: e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">ค่าส่วนกลาง (บาท/ตร.ม./เดือน)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="เช่น 55"
+                      value={condoData.commonFeePerSqm ?? ''}
+                      onChange={(e) =>
+                        updateCondoInfo({
+                          commonFeePerSqm: e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-amber-300 focus:outline-none focus:border-indigo-500 font-mono font-bold"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">ค่าส่วนกลางรวมต่อปี (บาท/ปี)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="คำนวณอัตโนมัติ หรือระบุเอง"
+                      value={condoData.annualCommonFee ?? ''}
+                      onChange={(e) =>
+                        updateCondoInfo({
+                          annualCommonFee: e.target.value === '' ? undefined : Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-amber-200 focus:outline-none focus:border-indigo-500 font-mono font-semibold"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1">ชำระค่าส่วนกลางถึงวันที่ / งวด</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น 31/12/2569"
+                      value={condoData.commonFeePaidUntil || ''}
+                      onChange={(e) => updateCondoInfo({ commonFeePaidUntil: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
+                      <FileCheck className="w-3 h-3 text-emerald-400" /> สถานะใบปลอดหนี้ส่วนกลาง
+                    </label>
+                    <select
+                      value={condoData.debtFreeCertStatus || 'not_requested'}
+                      onChange={(e) => updateCondoInfo({ debtFreeCertStatus: e.target.value as DebtFreeCertStatus })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                    >
+                      <option value="not_requested">ยังไม่ยื่นขอ</option>
+                      <option value="requested">อยู่ระหว่างยื่นขอ</option>
+                      <option value="issued">ออกใบปลอดหนี้แล้ว (พร้อมโอน)</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label className="block text-xs text-slate-400 mb-1">วันที่ออก / หมดอายุใบปลอดหนี้</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น 15/10/2569 (ใช้โอนได้ 15-30 วัน)"
+                      value={condoData.debtFreeCertDate || ''}
+                      onChange={(e) => updateCondoInfo({ debtFreeCertDate: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500 font-mono"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-8">
+                    <label className="block text-xs text-slate-400 mb-1">หมายเหตุนิติบุคคล / ข้อบังคับอาคารชุด</label>
+                    <input
+                      type="text"
+                      placeholder="เช่น ห้ามเลี้ยงสัตว์, เงื่อนไขปล่อยเช่ารายวัน, ค้างชำระค่าส่วนกลาง..."
+                      value={condoData.juristicNotes || ''}
+                      onChange={(e) => updateCondoInfo({ juristicNotes: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Section 2: Land Area (ขนาดที่ดิน) */}
           <div className="space-y-4 pt-4 border-t border-slate-800">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-2">
-              <MapPin className="w-4 h-4" /> 2. ขนาดเนื้อที่ดิน (คำนวณอัตโนมัติ 1 ไร่ = 4 งาน = 400 ตารางวา)
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-400 flex items-center gap-2">
+                <MapPin className="w-4 h-4" /> 2. ขนาดเนื้อที่ดิน (คำนวณอัตโนมัติ 1 ไร่ = 4 งาน = 400 ตารางวา)
+              </h3>
+              {showCondoSection && (
+                <span className="text-[11px] text-cyan-400">
+                  * กรณีห้องชุด สามารถใส่ 0 ไร่-งาน-วา และกรอกพื้นที่ใช้สอย (ตร.ม.) ในหมวดคอนโดด้านบนได้
+                </span>
+              )}
+            </div>
 
             <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
               <div>
@@ -914,7 +1361,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex gap-4 text-xs font-mono text-slate-300">
+              <div className="flex flex-wrap gap-4 text-xs font-mono text-slate-300">
                 <div>
                   <span className="text-slate-500 block">เฉลี่ยไร่ละ:</span>
                   <span className="text-slate-200 font-semibold">{safeLocaleNumber(formData.pricePerRai)} ฿</span>
@@ -923,6 +1370,18 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                   <span className="text-slate-500 block">เฉลี่ยตารางวาละ:</span>
                   <span className="text-slate-200 font-semibold">{safeLocaleNumber(formData.pricePerSqWah)} ฿</span>
                 </div>
+                {(Number(condoData.usableAreaSqm) || 0) > 0 && (
+                  <div>
+                    <span className="text-cyan-400 block">เฉลี่ย ตร.ม. ละ:</span>
+                    <span className="text-cyan-300 font-semibold">{safeLocaleNumber(computedPricePerSqm)} ฿</span>
+                  </div>
+                )}
+                {computedAnnualCommonFee > 0 && (
+                  <div>
+                    <span className="text-amber-400 block">ค่าส่วนกลาง/ปี:</span>
+                    <span className="text-amber-300 font-semibold">{safeLocaleNumber(computedAnnualCommonFee)} ฿</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1156,12 +1615,12 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
             </div>
           </div>
 
-          {/* Section 5: Photo Upload & Snap Deed Camera */}
+          {/* Section 6: Photo Upload & Snap Deed Camera */}
           <div className="space-y-4 pt-4 border-t border-slate-800">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-teal-400 flex items-center gap-2">
-                  <ImageIcon className="w-4 h-4" /> 5. รูปภาพโฉนดที่ดิน / เอกสารสิทธิ์ / รูปแปลงจริง
+                  <ImageIcon className="w-4 h-4" /> 6. รูปภาพโฉนดที่ดิน / อ.ช. 2 / เอกสารสิทธิ์ / รูปแปลงจริง
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   ถ่ายรูปโฉนดด้วยกล้องอุปกรณ์ (Snap Deed) หรืออัพโหลดรูปภาพ บันทึกเป็น Base64 โดยตรง
@@ -1244,9 +1703,9 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
             )}
           </div>
 
-          {/* Section 6: Notes */}
+          {/* Section 7: Notes */}
           <div className="space-y-2 pt-4 border-t border-slate-800">
-            <label className="block text-xs text-slate-400 font-medium">หมายเหตุเพิ่มเติม</label>
+            <label className="block text-xs text-slate-400 font-medium">7. หมายเหตุเพิ่มเติม</label>
             <textarea
               rows={3}
               placeholder="เช่น ขายไปแล้ว 3-0-54 ไร่, มีถนนคอนกรีตตัดผ่าน, ติดลำธาร, มีผู้เช่าทำสวน..."
@@ -1353,6 +1812,11 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
           const usageType = formData.taxUsageType || 'vacant';
           const usageInfo = TAX_USAGE_CONFIGS[usageType] || TAX_USAGE_CONFIGS.vacant;
           const appraisalVal = Number(formData.appraisalPrice) || 0;
+          const printCondo = formData.condoInfo || {};
+          const hasPrintCondo = isCondoOrJuristicPlot(formData);
+          const printAreaSqm = Number(printCondo.usableAreaSqm) || 0;
+          const printCostPerSqm = printAreaSqm > 0 ? Math.round(totalCostCalc / printAreaSqm) : 0;
+          const printAnnualCommonFee = calculateAnnualCommonFee(printCondo);
 
           return (
             <>
@@ -1361,13 +1825,13 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                 <div className="flex justify-between items-start">
                   <div>
                     <span className="text-xs uppercase tracking-widest font-bold text-gray-600 block">
-                      LAND PORTFOLIO & TRADING LEDGER SYSTEM
+                      LAND PORTFOLIO &amp; TRADING LEDGER SYSTEM
                     </span>
                     <h1 className="text-xl font-bold text-black mt-0.5">
-                      ใบสรุปข้อมูลแปลงที่ดินและโครงสร้างต้นทุน (Land Plot Summary Sheet)
+                      ใบสรุปข้อมูลแปลงที่ดินและโครงสร้างต้นทุน (Asset Summary Sheet)
                     </h1>
                     <p className="text-xs text-gray-600 mt-1">
-                      แปลงลำดับที่ #{formData.orderNumber} : {formData.title || 'ไม่มีชื่อแปลง'}
+                      ลำดับที่ #{formData.orderNumber} : {formData.title || 'ไม่มีชื่อแปลง'}
                     </p>
                   </div>
                   <div className="text-right text-xs text-gray-700">
@@ -1386,7 +1850,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                 <table className="w-full text-xs border-collapse border border-black mb-2">
                   <tbody>
                     <tr className="border-b border-black">
-                      <td className="p-2 font-bold bg-gray-50 border-r border-black w-36">ชื่อแปลงที่ดิน:</td>
+                      <td className="p-2 font-bold bg-gray-50 border-r border-black w-36">ชื่อทรัพย์สิน / แปลง:</td>
                       <td className="p-2 font-semibold">{formData.title || '-'}</td>
                       <td className="p-2 font-bold bg-gray-50 border-x border-black w-36">สถานะการถือครอง:</td>
                       <td className="p-2 font-semibold">
@@ -1406,16 +1870,65 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                       </td>
                     </tr>
                     <tr className="border-b border-black">
-                      <td className="p-2 font-bold bg-gray-50 border-r border-black">เลขที่โฉนดหลัก:</td>
-                      <td className="p-2 font-mono">{formData.primaryDeedNumber || '-'}</td>
-                      <td className="p-2 font-bold bg-gray-50 border-x border-black">เนื้อที่รวม:</td>
+                      <td className="p-2 font-bold bg-gray-50 border-r border-black">เลขโฉนด / อ.ช. 2:</td>
+                      <td className="p-2 font-mono">{printCondo.condoDeedNumber || formData.primaryDeedNumber || '-'}</td>
+                      <td className="p-2 font-bold bg-gray-50 border-x border-black">ขนาดเนื้อที่ / พื้นที่:</td>
                       <td className="p-2 font-bold">
-                        {formatThaiArea(raiVal, nganVal, sqWahVal)} ({totalSqWahCalc.toLocaleString('th-TH')} ตร.ว.)
+                        {totalSqWahCalc > 0
+                          ? `${formatThaiArea(raiVal, nganVal, sqWahVal)} (${totalSqWahCalc.toLocaleString('th-TH')} ตร.ว.)`
+                          : formatAreaOrCondo(formData)}
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
+
+              {/* Section 1B: Condo & Juristic Person (Print) */}
+              {hasPrintCondo && (
+                <div className="mb-4">
+                  <h2 className="text-xs font-bold uppercase tracking-wider bg-gray-100 p-1.5 border border-black mb-2 text-black">
+                    ข้อมูลคอนโดมิเนียม &amp; นิติบุคคลอาคารชุด (Condominium &amp; Juristic Person)
+                  </h2>
+                  <table className="w-full text-xs border-collapse border border-black mb-2">
+                    <tbody>
+                      <tr className="border-b border-black">
+                        <td className="p-2 font-bold bg-gray-50 border-r border-black w-40">โครงการ / อาคาร / ห้อง:</td>
+                        <td className="p-2 font-semibold">
+                          {[printCondo.projectName, printCondo.buildingOrTower ? `อาคาร ${printCondo.buildingOrTower}` : '', printCondo.floorNumber ? `ชั้น ${printCondo.floorNumber}` : '', printCondo.unitNumber ? `ห้อง ${printCondo.unitNumber}` : ''].filter(Boolean).join(' • ') || '-'}
+                        </td>
+                        <td className="p-2 font-bold bg-gray-50 border-x border-black w-36">พื้นที่ใช้สอย / รูปแบบ:</td>
+                        <td className="p-2 font-mono">
+                          {printAreaSqm > 0 ? `${printAreaSqm.toLocaleString('th-TH')} ตร.ม.` : '-'} {printCondo.roomLayout ? `(${printCondo.roomLayout})` : ''}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-black">
+                        <td className="p-2 font-bold bg-gray-50 border-r border-black">ชื่อนิติบุคคลอาคารชุด:</td>
+                        <td className="p-2">{printCondo.juristicName || '-'} {printCondo.juristicRegNumber ? `(${printCondo.juristicRegNumber})` : ''}</td>
+                        <td className="p-2 font-bold bg-gray-50 border-x border-black">โควตา / ที่จอดรถ:</td>
+                        <td className="p-2">{getOwnershipQuotaLabel(printCondo.ownershipQuota)}{printCondo.parkingRights ? ` • ${printCondo.parkingRights}` : ''}</td>
+                      </tr>
+                      <tr className="border-b border-black">
+                        <td className="p-2 font-bold bg-gray-50 border-r border-black">ผู้จัดการ &amp; เบอร์โทรนิติฯ:</td>
+                        <td className="p-2">{[printCondo.juristicManagerName, printCondo.juristicPhone, printCondo.juristicEmail].filter(Boolean).join(' • ') || '-'}</td>
+                        <td className="p-2 font-bold bg-gray-50 border-x border-black">ค่าส่วนกลาง:</td>
+                        <td className="p-2 font-mono font-semibold">
+                          {printAnnualCommonFee > 0 ? `${printAnnualCommonFee.toLocaleString('th-TH')} บาท/ปี` : '-'}
+                          {printCondo.commonFeePerSqm ? ` (${printCondo.commonFeePerSqm} บ./ตร.ม.)` : ''}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="p-2 font-bold bg-gray-50 border-r border-black">สถานะใบปลอดหนี้:</td>
+                        <td className="p-2 font-semibold">
+                          {getDebtFreeCertMeta(printCondo.debtFreeCertStatus).printText}
+                          {printCondo.debtFreeCertDate ? ` (${printCondo.debtFreeCertDate})` : ''}
+                        </td>
+                        <td className="p-2 font-bold bg-gray-50 border-x border-black">ชำระค่าส่วนกลางถึง:</td>
+                        <td className="p-2 font-mono">{printCondo.commonFeePaidUntil || '-'}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               {/* Section 2: Financial & Cost Breakdown */}
               <div className="mb-4">
@@ -1465,9 +1978,13 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                       <td className="p-2 text-right font-mono">100.0%</td>
                     </tr>
                     <tr className="bg-gray-50">
-                      <td className="p-2 font-semibold border-r border-black">ต้นทุนเฉลี่ยต่อตารางวา</td>
+                      <td className="p-2 font-semibold border-r border-black">
+                        {printAreaSqm > 0 && totalSqWahCalc === 0 ? 'ต้นทุนเฉลี่ยต่อตารางเมตร' : 'ต้นทุนเฉลี่ยต่อตารางวา'}
+                      </td>
                       <td className="p-2 text-right font-mono font-bold border-r border-black">
-                        {costPerSqWahCalc.toLocaleString('th-TH')} บาท/ตร.ว.
+                        {printAreaSqm > 0 && totalSqWahCalc === 0
+                          ? `${printCostPerSqm.toLocaleString('th-TH')} บาท/ตร.ม.`
+                          : `${costPerSqWahCalc.toLocaleString('th-TH')} บาท/ตร.ว.${printCostPerSqm > 0 ? ` (${printCostPerSqm.toLocaleString('th-TH')} บาท/ตร.ม.)` : ''}`}
                       </td>
                       <td className="p-2 text-right text-gray-500">-</td>
                     </tr>

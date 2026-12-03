@@ -32,11 +32,18 @@ import {
   X,
   Sparkles,
   ChevronRight,
-  Info
+  Info,
+  Building2
 } from 'lucide-react';
 import { LandPlot, PortfolioSettings } from '../types/land';
 import { formatCurrency, formatThaiArea } from '../services/storage';
 import { triggerPrint } from '../utils/print';
+import {
+  isCondoOrJuristicPlot,
+  calculateAnnualCommonFee,
+  formatAreaOrCondo,
+  getDebtFreeCertMeta,
+} from '../utils/condo';
 
 interface ReportsViewProps {
   plots: LandPlot[];
@@ -674,6 +681,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     let totalRealizedCost = 0;
     let totalRealizedProfit = 0;
     let totalSqWah = 0;
+    let condoCount = 0;
+    let totalUsableSqm = 0;
+    let totalAnnualCommonFee = 0;
 
     activeReportPlots.forEach((p) => {
       const cost = Number(p.totalCost) || 0;
@@ -687,6 +697,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       totalPurchase += purchase;
       totalSqWah += sqw;
       totalTargetSale += target;
+
+      if (isCondoOrJuristicPlot(p)) {
+        condoCount += 1;
+        totalUsableSqm += Number(p.condoInfo?.usableAreaSqm) || 0;
+        totalAnnualCommonFee += calculateAnnualCommonFee(p.condoInfo);
+      }
 
       if (p.status === 'sold') {
         totalRealizedSales += sold;
@@ -713,6 +729,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       overallROI,
       totalSqWah,
       totalRai: Number((totalSqWah / 400).toFixed(2)),
+      condoCount,
+      totalUsableSqm,
+      totalAnnualCommonFee,
       count: activeReportPlots.length,
     };
   }, [activeReportPlots]);
@@ -726,6 +745,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       soldCount: number;
       consignmentCount: number;
       totalSqWah: number;
+      totalUsableSqm: number;
       totalCost: number;
       purchasePrice: number;
       otherCosts: number;
@@ -745,6 +765,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           soldCount: 0,
           consignmentCount: 0,
           totalSqWah: 0,
+          totalUsableSqm: 0,
           totalCost: 0,
           purchasePrice: 0,
           otherCosts: 0,
@@ -761,6 +782,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const purchase = Number(p.purchasePrice) || 0;
       const other = (Number(p.taxAndFees) || 0) + (Number(p.surveyCost) || 0) + (Number(p.otherExpenses) || 0);
       const sqw = Number(p.totalSqWah) || 0;
+      const sqm = Number(p.condoInfo?.usableAreaSqm) || 0;
       const sold = Number(p.soldPrice) || 0;
       const net = Number(p.netReceived) || sold;
       const target = Number(p.targetSalePrice) || 0;
@@ -769,6 +791,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       item.purchasePrice += purchase;
       item.otherCosts += other;
       item.totalSqWah += sqw;
+      item.totalUsableSqm += sqm;
       item.targetSalePrice += target;
 
       if (p.status === 'sold') {
@@ -799,6 +822,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       targetSalePrice: number;
       projectedProfit: number;
       totalSqWah: number;
+      totalUsableSqm: number;
     }>();
 
     activeReportPlots.forEach((p) => {
@@ -815,6 +839,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           targetSalePrice: 0,
           projectedProfit: 0,
           totalSqWah: 0,
+          totalUsableSqm: 0,
         });
       }
 
@@ -824,6 +849,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const purchase = Number(p.purchasePrice) || 0;
       const other = (Number(p.taxAndFees) || 0) + (Number(p.surveyCost) || 0) + (Number(p.otherExpenses) || 0);
       const sqw = Number(p.totalSqWah) || 0;
+      const sqm = Number(p.condoInfo?.usableAreaSqm) || 0;
       const sold = Number(p.soldPrice) || 0;
       const net = Number(p.netReceived) || sold;
       const target = Number(p.targetSalePrice) || 0;
@@ -832,6 +858,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       item.purchasePrice += purchase;
       item.otherCosts += other;
       item.totalSqWah += sqw;
+      item.totalUsableSqm += sqm;
       item.targetSalePrice += target;
 
       if (p.status === 'sold') {
@@ -847,6 +874,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       if (b.year === 'ไม่ระบุปี') return -1;
       return parseInt(a.year) - parseInt(b.year);
     });
+  }, [activeReportPlots]);
+
+  const condoReportPlots = useMemo(() => {
+    return activeReportPlots.filter((p) => isCondoOrJuristicPlot(p));
   }, [activeReportPlots]);
 
   // Print Report Handler (Native browser dialog optimized for high-contrast paper)
@@ -1301,7 +1332,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               {settings.portfolioTitle || 'พอร์ตโฟลิโอการลงทุนที่ดิน - อภิวัชร์'}
             </h2>
             <p className={`text-xs ${paperPrintMode ? 'text-slate-800 font-medium' : 'text-slate-400'}`}>
-              เจ้าของพอร์ต: <span className={`font-bold ${paperPrintMode ? 'text-slate-950' : 'text-slate-200'}`}>{settings.ownerName || 'อภิวัชร์'}</span> • แปลงที่ดินในรายงาน: <span className={`font-mono font-bold ${paperPrintMode ? 'text-slate-950 underline' : 'text-emerald-400'}`}>{metrics.count} แปลง</span> ({metrics.totalRai} ไร่ / {metrics.totalSqWah.toLocaleString('th-TH')} ตร.ว.)
+              เจ้าของพอร์ต: <span className={`font-bold ${paperPrintMode ? 'text-slate-950' : 'text-slate-200'}`}>{settings.ownerName || 'อภิวัชร์'}</span> • ทรัพย์สินในรายงาน: <span className={`font-mono font-bold ${paperPrintMode ? 'text-slate-950 underline' : 'text-emerald-400'}`}>{metrics.count} รายการ</span> ({metrics.totalRai} ไร่ / {metrics.totalSqWah.toLocaleString('th-TH')} ตร.ว.
+              {metrics.condoCount > 0 ? ` • คอนโด/นิติฯ ${metrics.condoCount} ยูนิต / ${metrics.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.` : ''})
             </p>
           </div>
 
@@ -1492,7 +1524,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           {item.type}
                         </span>
                         <span className={`text-xs font-medium ${paperPrintMode ? 'text-slate-700' : 'text-slate-400'}`}>
-                          ({item.plotsCount} แปลง • {formatThaiArea(0, 0, item.totalSqWah)})
+                          ({item.plotsCount} รายการ •{' '}
+                          {item.totalSqWah === 0 && item.totalUsableSqm > 0
+                            ? `${item.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.`
+                            : `${formatThaiArea(0, 0, item.totalSqWah)}${item.totalUsableSqm > 0 ? ` / ${item.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.` : ''}`})
                         </span>
                       </div>
                       <div className="flex items-center gap-3 font-mono text-[11px]">
@@ -1590,7 +1625,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           {row.plotsCount}
                         </td>
                         <td className={`py-3 px-3 text-right font-mono ${paperPrintMode ? 'text-slate-800' : 'text-slate-300'}`}>
-                          {row.totalSqWah.toLocaleString('th-TH')} ตร.ว.
+                          {row.totalSqWah === 0 && row.totalUsableSqm > 0
+                            ? `${row.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.`
+                            : `${row.totalSqWah.toLocaleString('th-TH')} ตร.ว.${row.totalUsableSqm > 0 ? ` (${row.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.)` : ''}`}
                         </td>
                         <td className={`py-3 px-3 text-right font-mono ${paperPrintMode ? 'text-slate-800' : 'text-slate-300'}`}>
                           {formatCurrency(row.purchasePrice)}
@@ -1630,6 +1667,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     </td>
                     <td className={`py-3 px-3 text-right font-mono ${paperPrintMode ? 'text-slate-950 font-bold' : 'text-amber-400'}`}>
                       {metrics.totalSqWah.toLocaleString('th-TH')} ตร.ว.
+                      {metrics.totalUsableSqm > 0 && (
+                        <span className={`block text-[10px] ${paperPrintMode ? 'text-slate-700' : 'text-cyan-300'}`}>
+                          + {metrics.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-3 text-right font-mono">
                       {formatCurrency(metrics.totalPurchase)}
@@ -1659,6 +1701,97 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </table>
             </div>
           </div>
+
+          {condoReportPlots.length > 0 && (
+            <div className={`rounded-xl border overflow-hidden shadow-sm ${
+              paperPrintMode
+                ? 'bg-white border-2 border-slate-400'
+                : 'bg-slate-900 border-cyan-500/30 shadow-xl'
+            }`}>
+              <div className={`p-4 border-b flex flex-wrap items-center justify-between gap-2 ${
+                paperPrintMode ? 'bg-white border-slate-300' : 'bg-slate-800/40 border-slate-800'
+              }`}>
+                <h3 className={`font-bold text-sm flex items-center gap-2 ${paperPrintMode ? 'text-slate-950' : 'text-white'}`}>
+                  <Building2 className={`w-4 h-4 ${paperPrintMode ? 'text-slate-900' : 'text-cyan-400'}`} />
+                  สรุปรายงานคอนโดมิเนียม &amp; นิติบุคคลอาคารชุด ({condoReportPlots.length} ยูนิต)
+                </h3>
+                <span className={`text-xs font-mono font-bold ${paperPrintMode ? 'text-slate-800' : 'text-cyan-300'}`}>
+                  พื้นที่ใช้สอยรวม {metrics.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม. • ค่าส่วนกลาง {formatCurrency(metrics.totalAnnualCommonFee)}/ปี
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className={`border-b font-bold ${
+                      paperPrintMode
+                        ? 'bg-white border-slate-400 text-slate-950'
+                        : 'bg-slate-800/70 border-slate-700 text-slate-300'
+                    }`}>
+                      <th className="py-2.5 px-3">ห้องชุด / โครงการ</th>
+                      <th className="py-2.5 px-3">เลข อ.ช. 2</th>
+                      <th className="py-2.5 px-3 text-right">พื้นที่ใช้สอย</th>
+                      <th className="py-2.5 px-3">นิติบุคคลอาคารชุด</th>
+                      <th className="py-2.5 px-3 text-right">ค่าส่วนกลาง/ปี</th>
+                      <th className="py-2.5 px-3 text-center">ใบปลอดหนี้</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${paperPrintMode ? 'divide-slate-200 text-slate-900' : 'divide-slate-800/70'}`}>
+                    {condoReportPlots.map((p) => {
+                      const c = p.condoInfo || {};
+                      const annualFee = calculateAnnualCommonFee(c);
+                      const debtMeta = getDebtFreeCertMeta(c.debtFreeCertStatus);
+                      return (
+                        <tr
+                          key={p.id}
+                          onClick={() => onSelectPlot(p)}
+                          className={`cursor-pointer transition-colors ${
+                            paperPrintMode ? 'hover:bg-slate-50' : 'hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <td className="py-2.5 px-3">
+                            <div className={`font-bold ${paperPrintMode ? 'text-slate-950' : 'text-slate-100'}`}>
+                              #{p.orderNumber} {p.title}
+                            </div>
+                            <div className={`text-[11px] ${paperPrintMode ? 'text-slate-700' : 'text-slate-400'}`}>
+                              {c.projectName || '-'}
+                              {c.buildingOrTower ? ` • อาคาร ${c.buildingOrTower}` : ''}
+                              {c.floorNumber ? ` ชั้น ${c.floorNumber}` : ''}
+                              {c.unitNumber ? ` ห้อง ${c.unitNumber}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono">{c.condoDeedNumber || p.primaryDeedNumber || '-'}</td>
+                          <td className="py-2.5 px-3 text-right font-mono">
+                            {c.usableAreaSqm ? `${Number(c.usableAreaSqm).toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.` : formatAreaOrCondo(p)}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div>{c.juristicName || '-'}</div>
+                            {(c.juristicPhone || c.juristicRegNumber) && (
+                              <div className={`text-[10px] ${paperPrintMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                                {c.juristicRegNumber ? `ทะเบียน ${c.juristicRegNumber}` : ''}
+                                {c.juristicPhone ? ` • โทร ${c.juristicPhone}` : ''}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold">
+                            {annualFee > 0 ? formatCurrency(annualFee) : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <span className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                              paperPrintMode
+                                ? 'bg-white border-slate-400 text-slate-900'
+                                : debtMeta.badgeClass
+                            }`}>
+                              {paperPrintMode ? debtMeta.printText : debtMeta.shortLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Sub-view 2: Report Grouped By Time Period (Historical Trend) */}
@@ -1801,7 +1934,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           {t.plotsCount}
                         </td>
                         <td className={`py-3 px-3 text-right font-mono ${paperPrintMode ? 'text-slate-800' : 'text-slate-300'}`}>
-                          {t.totalSqWah.toLocaleString('th-TH')} ตร.ว.
+                          {t.totalSqWah === 0 && t.totalUsableSqm > 0
+                            ? `${t.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.`
+                            : `${t.totalSqWah.toLocaleString('th-TH')} ตร.ว.${t.totalUsableSqm > 0 ? ` / ${t.totalUsableSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.` : ''}`}
                         </td>
                         <td className={`py-3 px-3 text-right font-mono ${paperPrintMode ? 'text-slate-800' : 'text-slate-300'}`}>
                           {formatCurrency(t.purchasePrice)}
@@ -1924,7 +2059,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             #{p.orderNumber} {p.title}
                           </div>
                           <div className={`text-[11px] ${paperPrintMode ? 'text-slate-700' : 'text-slate-400'}`}>
-                            {p.province} • {formatThaiArea(p.rai, p.ngan, p.sqWah)}
+                            {p.province} • {formatAreaOrCondo(p)}
                           </div>
                         </div>
                         <div className="text-right">

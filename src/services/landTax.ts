@@ -100,7 +100,7 @@ export interface LandTaxCalculationResult {
 export const inferDefaultTaxUsage = (landType?: string): LandTaxUsageType => {
   if (!landType) return 'vacant';
   const t = String(landType).toLowerCase();
-  if (t.includes('บ้าน') || t.includes('ทาวน์') || t.includes('คอนโด')) {
+  if (t.includes('บ้าน') || t.includes('ทาวน์') || t.includes('คอนโด') || t.includes('ห้องชุด') || t.includes('อาคารชุด')) {
     return 'residential_other';
   }
   if (t.includes('อาคารพาณิชย์') || t.includes('ตึกแถว') || t.includes('โกดัง') || t.includes('โรงงาน')) {

@@ -12,12 +12,19 @@ import {
   Info,
   Receipt,
   Scale,
-  Printer
+  Printer,
+  Building2
 } from 'lucide-react';
 import { LandPlot, PortfolioSettings } from '../types/land';
-import { formatCurrency, formatThaiArea } from '../services/storage';
+import { formatCurrency } from '../services/storage';
 import { getPlotLandTax, TAX_USAGE_CONFIGS } from '../services/landTax';
 import { triggerPrint } from '../utils/print';
+import {
+  isCondoOrJuristicPlot,
+  calculateAnnualCommonFee,
+  calculateMonthlyCommonFee,
+  formatAreaOrCondo,
+} from '../utils/condo';
 
 interface KPISimulatorProps {
   plots: LandPlot[];
@@ -36,10 +43,19 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
   const [commissionRate, setCommissionRate] = useState<number>(settings.defaultCommissionRate || 3);
   const [taxRate, setTaxRate] = useState<number>(settings.defaultTaxRate || 2);
   const [includeLandTax, setIncludeLandTax] = useState<boolean>(true);
+  const [includeCommonFee, setIncludeCommonFee] = useState<boolean>(true);
   const [holdingPeriodMonths, setHoldingPeriodMonths] = useState<number>(settings.expectedHoldingPeriodMonths || 12);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   const selectedPlot = plots.find((p) => p.id === selectedPlotId) || activePlots[0] || plots[0];
+
+  const isCondo = isCondoOrJuristicPlot(selectedPlot);
+  const usableAreaSqm = Number(selectedPlot?.condoInfo?.usableAreaSqm) || 0;
+  const annualCommonFee = calculateAnnualCommonFee(selectedPlot?.condoInfo);
+  const monthlyCommonFee = calculateMonthlyCommonFee(selectedPlot?.condoInfo);
+  const accruedCommonFee = (isCondo && includeCommonFee && monthlyCommonFee > 0)
+    ? Math.round(monthlyCommonFee * holdingPeriodMonths)
+    : 0;
 
   // Land and Building Tax calculation
   const plotLandTax = selectedPlot ? getPlotLandTax(selectedPlot, holdingPeriodMonths) : null;
@@ -47,19 +63,21 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
 
   // Simulator calculations
   const totalCost = selectedPlot?.totalCost || 0;
-  const totalSqWah = selectedPlot?.totalSqWah || 1;
+  const rawSqWah = Number(selectedPlot?.totalSqWah) || 0;
+  const totalSqWah = rawSqWah;
   const totalRai = totalSqWah / 400;
 
   // Selling price before deducting sales fees: cost * (1 + margin / 100)
   const simulatedSellingPrice = Math.round(totalCost * (1 + targetMarginPercent / 100));
   const estimatedCommission = Math.round(simulatedSellingPrice * (commissionRate / 100));
   const estimatedTax = Math.round(simulatedSellingPrice * (taxRate / 100));
-  const netProceeds = simulatedSellingPrice - estimatedCommission - estimatedTax - accruedLandTax;
+  const netProceeds = simulatedSellingPrice - estimatedCommission - estimatedTax - accruedLandTax - accruedCommonFee;
   const netProfit = netProceeds - totalCost;
   const netROI = totalCost > 0 ? (netProfit / totalCost) * 100 : 0;
 
   const pricePerSqWah = totalSqWah > 0 ? Math.round(simulatedSellingPrice / totalSqWah) : 0;
   const pricePerRai = totalRai > 0 ? Math.round(simulatedSellingPrice / totalRai) : 0;
+  const pricePerSqm = usableAreaSqm > 0 ? Math.round(simulatedSellingPrice / usableAreaSqm) : 0;
 
   const handleApplyToPlot = () => {
     if (!selectedPlot) return;
@@ -131,16 +149,42 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
 
             {selectedPlot && (
               <div className="p-3.5 rounded-lg bg-slate-800/60 border border-slate-700/60 text-xs space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">เลขที่ดิน:</span>
-                  <span className="font-mono text-slate-200">{selectedPlot.primaryDeedNumber || '-'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">เนื้อที่รวม:</span>
-                  <span className="text-slate-200">
-                    {formatThaiArea(selectedPlot.rai, selectedPlot.ngan, selectedPlot.sqWah)} ({selectedPlot.totalSqWah} ตร.ว.)
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400">
+                    {isCondo && selectedPlot.condoInfo?.condoDeedNumber ? 'เลข อ.ช. 2 / เลขที่ดิน:' : 'เลขที่ดิน:'}
+                  </span>
+                  <span className="font-mono text-slate-200 text-right">
+                    {isCondo && selectedPlot.condoInfo?.condoDeedNumber
+                      ? selectedPlot.condoInfo.condoDeedNumber
+                      : selectedPlot.primaryDeedNumber || '-'}
                   </span>
                 </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400">
+                    {isCondo && rawSqWah === 0 ? 'พื้นที่ใช้สอย:' : 'เนื้อที่รวม:'}
+                  </span>
+                  <span className="text-slate-200 text-right font-mono">
+                    {formatAreaOrCondo(selectedPlot)}
+                    {rawSqWah > 0 ? ` (${selectedPlot.totalSqWah} ตร.ว.)` : ''}
+                  </span>
+                </div>
+                {isCondo && (selectedPlot.condoInfo?.projectName || selectedPlot.condoInfo?.juristicName) && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">โครงการ / นิติฯ:</span>
+                    <span className="text-cyan-300 text-right truncate max-w-[220px]">
+                      {selectedPlot.condoInfo?.projectName || selectedPlot.condoInfo?.juristicName}
+                      {selectedPlot.condoInfo?.unitNumber ? ` (ห้อง ${selectedPlot.condoInfo.unitNumber})` : ''}
+                    </span>
+                  </div>
+                )}
+                {isCondo && annualCommonFee > 0 && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">ค่าส่วนกลางนิติฯ:</span>
+                    <span className="font-mono text-amber-300">
+                      {formatCurrency(annualCommonFee)} / ปี (~{formatCurrency(monthlyCommonFee)}/ด.)
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">ต้นทุนซื้อรวมทั้งสิ้น:</span>
                   <span className="font-mono font-semibold text-blue-400">
@@ -319,12 +363,38 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                         </button>
                       ))}
                     </div>
-                    <div className="flex justify-between items-center text-[11px] pt-1 text-slate-300">
+                  <div className="flex justify-between items-center text-[11px] pt-1 text-slate-300">
                       <span>ภาษีที่ดินสะสมตามระยะถือครอง:</span>
                       <span className="font-mono font-bold text-rose-400">
                         {formatCurrency(plotLandTax.accruedTaxForPeriod)}
                       </span>
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {isCondo && annualCommonFee > 0 && (
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-cyan-500/30 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-cyan-300 font-semibold flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-cyan-400" />
+                      ค่าส่วนกลางนิติบุคคลอาคารชุด
+                    </span>
+                    <label className="flex items-center gap-1.5 cursor-pointer text-xs">
+                      <input
+                        type="checkbox"
+                        checked={includeCommonFee}
+                        onChange={(e) => setIncludeCommonFee(e.target.checked)}
+                        className="w-4 h-4 rounded text-cyan-500 bg-slate-800 border-slate-700"
+                      />
+                      <span className="text-slate-300 font-medium">หักในกำไร</span>
+                    </label>
+                  </div>
+                  <div className="flex justify-between items-center text-[11px]">
+                    <span className="text-slate-400">อัตราค่าส่วนกลาง ({formatCurrency(monthlyCommonFee)}/ด.):</span>
+                    <span className="font-mono font-bold text-amber-300">
+                      {formatCurrency(monthlyCommonFee * holdingPeriodMonths)} ({holdingPeriodMonths} ด.)
+                    </span>
                   </div>
                 </div>
               )}
@@ -360,18 +430,41 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
 
               {/* Price per unit breakdown */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 mt-4 pt-4 border-t border-emerald-500/25">
-                <div className="text-left bg-slate-900/90 p-3 rounded-lg border border-slate-700/80">
-                  <div className="text-[11px] text-slate-400 font-medium">ราคาต่อตารางวา</div>
-                  <div className="text-base font-bold text-emerald-400 font-mono">
-                    {formatCurrency(pricePerSqWah)} / ตร.ว.
-                  </div>
-                </div>
-                <div className="text-left bg-slate-900/90 p-3 rounded-lg border border-slate-700/80">
-                  <div className="text-[11px] text-slate-400 font-medium">ราคาต่อไร่</div>
-                  <div className="text-base font-bold text-emerald-400 font-mono">
-                    {formatCurrency(pricePerRai)} / ไร่
-                  </div>
-                </div>
+                {usableAreaSqm > 0 && rawSqWah === 0 ? (
+                  <>
+                    <div className="text-left bg-slate-900/90 p-3 rounded-lg border border-slate-700/80">
+                      <div className="text-[11px] text-slate-400 font-medium">ราคาต่อตารางเมตร (ห้องชุด)</div>
+                      <div className="text-base font-bold text-cyan-400 font-mono">
+                        {formatCurrency(pricePerSqm)} / ตร.ม.
+                      </div>
+                    </div>
+                    <div className="text-left bg-slate-900/90 p-3 rounded-lg border border-slate-700/80">
+                      <div className="text-[11px] text-slate-400 font-medium">พื้นที่ใช้สอย / ค่าส่วนกลาง/ปี</div>
+                      <div className="text-base font-bold text-emerald-400 font-mono">
+                        {usableAreaSqm.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ตร.ม.
+                        {annualCommonFee > 0 ? ` • ${formatCurrency(annualCommonFee)}` : ''}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-left bg-slate-900/90 p-3 rounded-lg border border-slate-700/80">
+                      <div className="text-[11px] text-slate-400 font-medium">ราคาต่อตารางวา</div>
+                      <div className="text-base font-bold text-emerald-400 font-mono">
+                        {rawSqWah > 0 ? `${formatCurrency(pricePerSqWah)} / ตร.ว.` : '-'}
+                      </div>
+                    </div>
+                    <div className="text-left bg-slate-900/90 p-3 rounded-lg border border-slate-700/80">
+                      <div className="text-[11px] text-slate-400 font-medium">
+                        {usableAreaSqm > 0 ? 'ราคาต่อไร่ / ต่อ ตร.ม.' : 'ราคาต่อไร่'}
+                      </div>
+                      <div className="text-base font-bold text-emerald-400 font-mono">
+                        {rawSqWah > 0 ? `${formatCurrency(pricePerRai)} / ไร่` : '-'}
+                        {usableAreaSqm > 0 ? ` (${formatCurrency(pricePerSqm)}/ตร.ม.)` : ''}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -403,6 +496,16 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                     หัก ภาษีที่ดินและสิ่งปลูกสร้างสะสม ({holdingPeriodMonths} เดือน):
                   </span>
                   <span className="font-mono font-semibold shrink-0">-{formatCurrency(accruedLandTax)}</span>
+                </div>
+              )}
+
+              {isCondo && includeCommonFee && accruedCommonFee > 0 && (
+                <div className="flex justify-between items-center text-xs py-1.5 border-b border-slate-800/80 text-cyan-300 gap-2">
+                  <span className="flex items-center gap-1">
+                    <Building2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    หัก ค่าส่วนกลางนิติบุคคลอาคารชุดสะสม ({holdingPeriodMonths} เดือน):
+                  </span>
+                  <span className="font-mono font-semibold shrink-0">-{formatCurrency(accruedCommonFee)}</span>
                 </div>
               )}
 
@@ -509,13 +612,26 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                     <td className="p-2">{selectedPlot.landType}</td>
                   </tr>
                   <tr className="border-b border-black">
-                    <td className="p-2 font-bold bg-gray-50 border-r border-black">ขนาดเนื้อที่ดิน:</td>
+                    <td className="p-2 font-bold bg-gray-50 border-r border-black">ขนาดพื้นที่:</td>
                     <td className="p-2 font-semibold">
-                      {formatThaiArea(selectedPlot.rai, selectedPlot.ngan, selectedPlot.sqWah)} ({selectedPlot.totalSqWah.toLocaleString('th-TH')} ตร.ว.)
+                      {formatAreaOrCondo(selectedPlot)}
+                      {rawSqWah > 0 ? ` (${selectedPlot.totalSqWah.toLocaleString('th-TH')} ตร.ว.)` : ''}
                     </td>
                     <td className="p-2 font-bold bg-gray-50 border-x border-black">ต้นทุนซื้อรวมทั้งสิ้น:</td>
                     <td className="p-2 font-bold font-mono">{formatCurrency(selectedPlot.totalCost)}</td>
                   </tr>
+                  {isCondo && (
+                    <tr className="border-b border-black">
+                      <td className="p-2 font-bold bg-gray-50 border-r border-black">คอนโด / นิติบุคคลฯ:</td>
+                      <td className="p-2" colSpan={3}>
+                        {selectedPlot.condoInfo?.projectName || '-'}
+                        {selectedPlot.condoInfo?.unitNumber ? ` • ห้อง ${selectedPlot.condoInfo.unitNumber}` : ''}
+                        {selectedPlot.condoInfo?.condoDeedNumber ? ` • อ.ช. 2: ${selectedPlot.condoInfo.condoDeedNumber}` : ''}
+                        {selectedPlot.condoInfo?.juristicName ? ` • นิติฯ: ${selectedPlot.condoInfo.juristicName}` : ''}
+                        {annualCommonFee > 0 ? ` • ค่าส่วนกลาง: ${formatCurrency(annualCommonFee)}/ปี` : ''}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -543,7 +659,9 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                     <td className="p-2 border-r border-black">ราคาตั้งขายจำลอง (Gross Selling Price)</td>
                     <td className="p-2 text-right font-mono border-r border-black text-sm">{formatCurrency(simulatedSellingPrice)}</td>
                     <td className="p-2 text-gray-700 text-[11px] font-mono">
-                      ~{pricePerSqWah.toLocaleString('th-TH')} บ./ตร.ว. ({pricePerRai.toLocaleString('th-TH')} บ./ไร่)
+                      {usableAreaSqm > 0 && rawSqWah === 0
+                        ? `~${pricePerSqm.toLocaleString('th-TH')} บ./ตร.ม. (${usableAreaSqm.toLocaleString('th-TH')} ตร.ม.)`
+                        : `~${pricePerSqWah.toLocaleString('th-TH')} บ./ตร.ว. (${pricePerRai.toLocaleString('th-TH')} บ./ไร่)`}
                     </td>
                   </tr>
                   <tr>
@@ -575,6 +693,17 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                       <td className="p-2 text-gray-600 text-[11px]">ภาระภาษีที่ดินประจำปีตาม พ.ร.บ.</td>
                     </tr>
                   )}
+                  {isCondo && includeCommonFee && accruedCommonFee > 0 && (
+                    <tr>
+                      <td className="p-2 font-medium border-r border-black text-rose-800">
+                        หัก: ค่าส่วนกลางนิติบุคคลอาคารชุดสะสม ({holdingPeriodMonths} เดือน)
+                      </td>
+                      <td className="p-2 text-right font-mono text-rose-800 border-r border-black">
+                        -{formatCurrency(accruedCommonFee)}
+                      </td>
+                      <td className="p-2 text-gray-600 text-[11px]">~{formatCurrency(monthlyCommonFee)}/เดือน ({formatCurrency(annualCommonFee)}/ปี)</td>
+                    </tr>
+                  )}
                   <tr className="bg-gray-100 font-semibold border-t border-b border-black">
                     <td className="p-2 border-r border-black">เงินสดรับสุทธิหลังหักค่าใช้จ่ายการขาย (Net Proceeds)</td>
                     <td className="p-2 text-right font-mono border-r border-black font-bold">{formatCurrency(netProceeds)}</td>
@@ -582,12 +711,12 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                   </tr>
                   <tr>
                     <td className="p-2 font-medium border-r border-black">
-                      หัก: ต้นทุนซื้อและพัฒนาที่ดินทั้งหมด
+                      หัก: ต้นทุนซื้อและพัฒนาทั้งหมด
                     </td>
                     <td className="p-2 text-right font-mono border-r border-black">
                       -{formatCurrency(selectedPlot.totalCost)}
                     </td>
-                    <td className="p-2 text-gray-600 text-[11px]">ต้นทุนซื้อ + ค่าธรรมเนียม + รังวัด + พัฒนา</td>
+                    <td className="p-2 text-gray-600 text-[11px]">ต้นทุนซื้อ + ค่าธรรมเนียม + รังวัด + ค่าใช้จ่ายอื่น</td>
                   </tr>
                   <tr className="bg-gray-200 font-bold border-t-2 border-b-2 border-black">
                     <td className="p-2.5 border-r border-black text-sm">กำไรสุทธิแท้จริง (Realized Net Profit)</td>
@@ -615,7 +744,11 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
             <div className="p-3 border border-gray-400 bg-gray-50 text-xs mb-6">
               <span className="font-bold text-black block mb-0.5">ข้อสรุปและการประเมินความเป็นไปได้:</span>
               <p className="text-gray-700 leading-relaxed">
-                การตั้งราคาขายที่ {formatCurrency(simulatedSellingPrice)} สอดคล้องกับกลยุทธ์สร้างผลตอบแทนสุทธิ {netROI.toFixed(1)}% หลังหักค่าใช้จ่ายการขายทั้งหมดเรียบร้อยแล้ว ราคาเฉลี่ยต่อตารางวาอยู่ที่ {pricePerSqWah.toLocaleString('th-TH')} บาท ซึ่งเหมาะสมสำหรับนำไปตั้งเป็นราคาขายเป้าหมาย (Target KPI)
+                การตั้งราคาขายที่ {formatCurrency(simulatedSellingPrice)} สอดคล้องกับกลยุทธ์สร้างผลตอบแทนสุทธิ {netROI.toFixed(1)}% หลังหักค่าใช้จ่ายการขายทั้งหมดเรียบร้อยแล้ว{' '}
+                {usableAreaSqm > 0 && rawSqWah === 0
+                  ? `ราคาเฉลี่ยต่อตารางเมตรอยู่ที่ ${pricePerSqm.toLocaleString('th-TH')} บาท`
+                  : `ราคาเฉลี่ยต่อตารางวาอยู่ที่ ${pricePerSqWah.toLocaleString('th-TH')} บาท`}{' '}
+                ซึ่งเหมาะสมสำหรับนำไปตั้งเป็นราคาขายเป้าหมาย (Target KPI)
               </p>
             </div>
           </>

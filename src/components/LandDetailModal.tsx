@@ -50,7 +50,14 @@ import {
   History,
   Milestone,
   ArrowRight,
-  Lock
+  Lock,
+  Building2,
+  Phone,
+  Users,
+  Car,
+  Key,
+  Coins,
+  Mail
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { 
@@ -70,6 +77,14 @@ import { ensureLandPlotDriveFolder, uploadPlotImageToDrive } from '../services/g
 import { getAccessToken } from '../services/firebaseAuth';
 import { getPlotLandTax, calculateLandTax, inferDefaultTaxUsage, TAX_USAGE_CONFIGS } from '../services/landTax';
 import { triggerPrint } from '../utils/print';
+import {
+  isCondoOrJuristicPlot,
+  calculateAnnualCommonFee,
+  calculateMonthlyCommonFee,
+  getDebtFreeCertMeta,
+  getOwnershipQuotaLabel,
+  formatAreaOrCondo,
+} from '../utils/condo';
 
 export interface DocumentRequirement {
   id: DocumentChecklistCategory;
@@ -85,29 +100,29 @@ export interface DocumentRequirement {
 export const REQUIRED_DOCUMENTS: DocumentRequirement[] = [
   {
     id: 'deed',
-    title: 'โฉนดที่ดิน (น.ส. 4 จ. / น.ส. 3 ก.)',
-    titleEn: 'Land Title Deed',
+    title: 'โฉนดที่ดิน / อ.ช. 2 (น.ส. 4 จ. / ห้องชุด)',
+    titleEn: 'Land / Condo Title Deed',
     importance: 'mandatory',
     importanceLabel: 'จำเป็นสูงสุด',
-    description: 'เอกสารแสดงกรรมสิทธิ์ที่ดิน หน้า-หลังสารบัญจดทะเบียน',
+    description: 'เอกสารแสดงกรรมสิทธิ์ที่ดิน หรือหนังสือกรรมสิทธิ์ห้องชุด (อ.ช. 2) หน้า-หลัง',
     legalPurpose: 'ใช้ตรวจสอบชื่อผู้ถือกรรมสิทธิ์ ลำดับสิทธิ์ และภาระผูกพันสลักหลัง',
     matcher: (img) =>
       img.category === 'deed' ||
       img.type === 'deed' ||
-      /โฉนด|นส|น\.ส|deed|title/i.test(img.title),
+      /โฉนด|อ\.ช\.2|อช\.2|ห้องชุด|นส|น\.ส|deed|title|condo/i.test(img.title),
   },
   {
     id: 'tax_receipt',
-    title: 'ใบเสร็จภาษีที่ดิน & ค่าธรรมเนียม',
-    titleEn: 'Land Tax & Fee Receipt',
+    title: 'ใบเสร็จภาษีที่ดิน / ค่าส่วนกลาง / ใบปลอดหนี้',
+    titleEn: 'Tax & Common Fee Receipt',
     importance: 'required',
     importanceLabel: 'จำเป็น',
-    description: 'ใบเสร็จภาษีที่ดินและสิ่งปลูกสร้าง (ภ.ด.ส.) หรือใบเสร็จค่าธรรมเนียมการโอน',
-    legalPurpose: 'ยืนยันสถานะการชำระภาษีท้องถิ่น ไม่มีค้างชำระภาษีที่ดินและสิ่งปลูกสร้าง',
+    description: 'ใบเสร็จภาษีที่ดิน (ภ.ด.ส.), ใบเสร็จค่าส่วนกลางนิติบุคคล หรือใบปลอดหนี้',
+    legalPurpose: 'ยืนยันสถานะการชำระภาษีท้องถิ่น และไม่มีหนี้ค้างชำระค่าส่วนกลางกับนิติบุคคล',
     matcher: (img) =>
       img.category === 'tax_receipt' ||
       img.type === 'tax_receipt' ||
-      /ภาษี|ใบเสร็จ|ธรรมเนียม|tax|receipt/i.test(img.title),
+      /ภาษี|ใบเสร็จ|ธรรมเนียม|ส่วนกลาง|ปลอดหนี้|นิติบุคคล|tax|receipt|common\s?fee|debt.?free/i.test(img.title),
   },
   {
     id: 'survey_map',
@@ -597,6 +612,8 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
   useEffect(() => {
     if (plot) {
       setSimulatedSalePrice(plot.targetSalePrice || Math.round((plot.totalCost || 0) * 1.35));
+      const monthlyCommon = calculateMonthlyCommonFee(plot.condoInfo);
+      setMonthlyHoldingCost(monthlyCommon > 0 ? monthlyCommon : 500);
       setNewCoordinates(null);
       setDriveFolderLink(plot.driveFolderWebViewLink || null);
     }
@@ -1162,6 +1179,9 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
               </div>
               <p className="text-xs text-slate-400">
                 {plot.subdistrict}, {plot.district}, {plot.province} • ประเภท: {plot.landType}
+                {isCondoOrJuristicPlot(plot) && plot.condoInfo?.projectName
+                  ? ` • ${plot.condoInfo.projectName}${plot.condoInfo.unitNumber ? ` (ห้อง ${plot.condoInfo.unitNumber})` : ''}`
+                  : ''}
               </p>
             </div>
           </div>
@@ -1410,8 +1430,14 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                     <span className="font-mono text-slate-200">{plot.saleDate || 'ยังไม่ขาย'}</span>
                   </div>
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    <span className="text-[11px] text-slate-400 block">เนื้อที่รวม:</span>
-                    <span className="font-mono text-emerald-400 font-bold">{plot.totalSqWah?.toLocaleString('th-TH')} ตร.ว.</span>
+                    <span className="text-[11px] text-slate-400 block">
+                      {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0 ? 'พื้นที่ใช้สอย:' : 'เนื้อที่รวม:'}
+                    </span>
+                    <span className="font-mono text-emerald-400 font-bold">
+                      {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0
+                        ? `${Number(plot.condoInfo?.usableAreaSqm).toLocaleString('th-TH')} ตร.ม.`
+                        : `${plot.totalSqWah?.toLocaleString('th-TH')} ตร.ว.`}
+                    </span>
                   </div>
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
                     <span className="text-[11px] text-slate-400 block">ต้นทุนผูกพันรวม:</span>
@@ -1624,14 +1650,27 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
                   <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
-                    ขนาดเนื้อที่ดิน
+                    {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0 ? 'ขนาดพื้นที่ใช้สอยห้องชุด' : 'ขนาดเนื้อที่ดิน'}
                   </span>
                   <div className="text-xl font-bold text-white font-mono">
-                    {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
+                    {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0
+                      ? `${Number(plot.condoInfo?.usableAreaSqm).toLocaleString('th-TH')} ตร.ม.`
+                      : formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
                   </div>
                   <div className="text-xs text-slate-400">
-                    รวมทั้งหมด <span className="text-amber-400 font-bold font-mono">{plot.totalSqWah?.toLocaleString('th-TH')} ตารางวา</span>
-                    {plot.totalRai > 0 && <span className="text-slate-500 ml-1">({plot.totalRai} ไร่)</span>}
+                    {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0 ? (
+                      <>
+                        เฉลี่ย{' '}
+                        <span className="text-cyan-400 font-bold font-mono">
+                          {Math.round((plot.purchasePrice || 0) / Number(plot.condoInfo?.usableAreaSqm || 1)).toLocaleString('th-TH')} บาท/ตร.ม.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        รวมทั้งหมด <span className="text-amber-400 font-bold font-mono">{plot.totalSqWah?.toLocaleString('th-TH')} ตารางวา</span>
+                        {plot.totalRai > 0 && <span className="text-slate-500 ml-1">({plot.totalRai} ไร่)</span>}
+                      </>
+                    )}
                   </div>
                   {plot.partiallySoldTotalSqWah && plot.partiallySoldTotalSqWah > 0 ? (
                     <div className="pt-2 border-t border-slate-800 text-xs space-y-1">
@@ -1655,11 +1694,16 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
 
                 <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
                   <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
-                    เลขที่ดิน & แผนที่ระบุพิกัด
+                    เลขที่เอกสารสิทธิ์ &amp; แผนที่ระบุพิกัด
                   </span>
                   <div className="text-base font-bold text-slate-200 font-mono">
-                    เลขที่ดิน: {plot.primaryDeedNumber || '-'}
+                    {plot.condoInfo?.condoDeedNumber
+                      ? `อ.ช. 2: ${plot.condoInfo.condoDeedNumber}`
+                      : `เลขที่ดิน: ${plot.primaryDeedNumber || '-'}`}
                   </div>
+                  {plot.condoInfo?.condoDeedNumber && plot.primaryDeedNumber && plot.primaryDeedNumber !== plot.condoInfo.condoDeedNumber && (
+                    <div className="text-xs font-mono text-slate-400">เลขโฉนดหลัก: {plot.primaryDeedNumber}</div>
+                  )}
                   {plot.latitude && plot.longitude ? (
                     <div className="text-xs font-mono text-emerald-400">
                       พิกัด: {plot.latitude.toFixed(5)}° N, {plot.longitude.toFixed(5)}° E
@@ -1680,6 +1724,166 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* Condominium & Condominium Juristic Person Details */}
+              {isCondoOrJuristicPlot(plot) && (() => {
+                const c = plot.condoInfo || {};
+                const annualFee = calculateAnnualCommonFee(c);
+                const monthlyFee = calculateMonthlyCommonFee(c);
+                const debtFreeMeta = getDebtFreeCertMeta(c.debtFreeCertStatus);
+                const areaSqm = Number(c.usableAreaSqm) || 0;
+                const pricePerSqmVal = areaSqm > 0 ? Math.round((plot.purchasePrice || 0) / areaSqm) : 0;
+                const rentMonthly = Number(c.monthlyRentIncome) || 0;
+                const grossYield = rentMonthly > 0 && (plot.totalCost || plot.purchasePrice) > 0
+                  ? ((rentMonthly * 12) / (plot.totalCost || plot.purchasePrice)) * 100
+                  : 0;
+
+                return (
+                  <div className="p-4 sm:p-5 rounded-xl bg-slate-950/60 border border-cyan-500/30 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-2 rounded-xl bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                          <Building2 className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-bold text-white text-xs sm:text-sm">
+                              ข้อมูลคอนโดมิเนียม &amp; นิติบุคคลอาคารชุด
+                            </h3>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${debtFreeMeta.badgeClass}`}>
+                              {debtFreeMeta.label}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            รายละเอียดหนังสือกรรมสิทธิ์ห้องชุด (อ.ช. 2) ค่าส่วนกลาง และผู้ติดต่อนิติบุคคล
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onEdit(plot)}
+                        className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-semibold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>แก้ไขข้อมูลคอนโด/นิติฯ</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                      {/* Left: Unit Specs */}
+                      <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                        <div className="font-bold text-cyan-300 flex items-center gap-1.5 pb-1.5 border-b border-slate-800">
+                          <Key className="w-3.5 h-3.5" /> ข้อมูลห้องชุด (อ.ช. 2)
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">โครงการ:</span>
+                            <span className="font-semibold text-white text-right">{c.projectName || '-'}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">อาคาร / ชั้น / ห้อง:</span>
+                            <span className="font-mono text-slate-200 text-right">
+                              {[c.buildingOrTower ? `อาคาร ${c.buildingOrTower}` : '', c.floorNumber ? `ชั้น ${c.floorNumber}` : '', c.unitNumber ? `ห้อง ${c.unitNumber}` : ''].filter(Boolean).join(' • ') || '-'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">เลขที่ อ.ช. 2:</span>
+                            <span className="font-mono text-cyan-300 font-semibold">{c.condoDeedNumber || plot.primaryDeedNumber || '-'}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">พื้นที่ใช้สอย / รูปแบบ:</span>
+                            <span className="font-mono text-slate-200 text-right">
+                              {areaSqm > 0 ? `${areaSqm.toLocaleString('th-TH')} ตร.ม.` : '-'}
+                              {pricePerSqmVal > 0 ? ` (${pricePerSqmVal.toLocaleString('th-TH')} บ./ตร.ม.)` : ''}
+                              {c.roomLayout ? ` • ${c.roomLayout}` : ''}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">โควตาถือครอง:</span>
+                            <span className="text-slate-200">{getOwnershipQuotaLabel(c.ownershipQuota)}</span>
+                          </div>
+                          {c.parkingRights && (
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-400 flex items-center gap-1"><Car className="w-3 h-3" /> ที่จอดรถ:</span>
+                              <span className="text-slate-200">{c.parkingRights}</span>
+                            </div>
+                          )}
+                          {rentMonthly > 0 && (
+                            <div className="flex justify-between gap-2 pt-1 border-t border-slate-800/80">
+                              <span className="text-emerald-400 font-medium">ค่าเช่า/เดือน:</span>
+                              <span className="font-mono font-bold text-emerald-300">
+                                {formatCurrency(rentMonthly)}/ด.{grossYield > 0 ? ` (Yield ${grossYield.toFixed(2)}%)` : ''}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Right: Juristic Person */}
+                      <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                        <div className="font-bold text-indigo-300 flex items-center gap-1.5 pb-1.5 border-b border-slate-800">
+                          <Users className="w-3.5 h-3.5" /> นิติบุคคลอาคารชุด (Juristic Person)
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">ชื่อนิติบุคคล:</span>
+                            <span className="font-semibold text-white text-right">{c.juristicName || '-'}</span>
+                          </div>
+                          {c.juristicRegNumber && (
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-400">เลขทะเบียนนิติฯ:</span>
+                              <span className="font-mono text-slate-200">{c.juristicRegNumber}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">ผู้จัดการ / ผู้ดูแล:</span>
+                            <span className="text-slate-200 text-right">{c.juristicManagerName || '-'}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">เบอร์ติดต่อ / อีเมล:</span>
+                            <span className="text-right font-mono">
+                              {c.juristicPhone ? (
+                                <a href={`tel:${c.juristicPhone.replace(/\s+/g, '')}`} className="text-cyan-400 hover:underline inline-flex items-center gap-1">
+                                  <Phone className="w-3 h-3" /> {c.juristicPhone}
+                                </a>
+                              ) : (
+                                <span className="text-slate-500">-</span>
+                              )}
+                              {c.juristicEmail && <span className="text-slate-400 block font-sans text-[11px]">{c.juristicEmail}</span>}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2 pt-1 border-t border-slate-800/80">
+                            <span className="text-slate-400">ค่าส่วนกลาง:</span>
+                            <span className="font-mono font-bold text-amber-300 text-right">
+                              {annualFee > 0 ? `${formatCurrency(annualFee)}/ปี (${formatCurrency(monthlyFee)}/ด.)` : '-'}
+                              {c.commonFeePerSqm ? ` • ${c.commonFeePerSqm} บ./ตร.ม.` : ''}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">ชำระถึง / Sinking Fund:</span>
+                            <span className="font-mono text-slate-200 text-right">
+                              {c.commonFeePaidUntil || '-'}
+                              {c.sinkingFundPaid ? ` • กองทุน ${formatCurrency(c.sinkingFundPaid)}` : ''}
+                            </span>
+                          </div>
+                          {c.debtFreeCertDate && (
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-400">วันที่ใบปลอดหนี้:</span>
+                              <span className="font-mono text-slate-200">{c.debtFreeCertDate}</span>
+                            </div>
+                          )}
+                          {c.juristicNotes && (
+                            <div className="pt-1.5 border-t border-slate-800/80 text-[11px] text-slate-300">
+                              <span className="text-slate-400">ข้อบังคับ/หมายเหตุนิติฯ:</span> {c.juristicNotes}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Financial Breakdown */}
               <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-3">
@@ -2778,7 +2982,9 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                   </div>
 
                   <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-1">
-                    <label className="text-slate-400 block font-medium">ค่าถือครอง/ดูแล (บาท/เดือน)</label>
+                    <label className="text-slate-400 block font-medium">
+                      {calculateMonthlyCommonFee(plot.condoInfo) > 0 ? 'ค่าส่วนกลาง/ดูแล (บาท/เดือน)' : 'ค่าถือครอง/ดูแล (บาท/เดือน)'}
+                    </label>
                     <input
                       type="number"
                       step="100"
@@ -2787,7 +2993,14 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                       onChange={(e) => setMonthlyHoldingCost(Number(e.target.value))}
                       className="w-full px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-white font-mono"
                     />
-                    <span className="text-[10px] text-slate-500">สะสม {monthsHeld} ด.: {formatCurrency(testHoldingCostTotal)}</span>
+                    <span className="text-[10px] text-slate-500 block">
+                      สะสม {monthsHeld} ด.: {formatCurrency(testHoldingCostTotal)}
+                      {calculateMonthlyCommonFee(plot.condoInfo) > 0 && (
+                        <span className="text-cyan-400 block">
+                          (อิงค่าส่วนกลางนิติฯ ~{formatCurrency(calculateMonthlyCommonFee(plot.condoInfo))}/ด.)
+                        </span>
+                      )}
+                    </span>
                   </div>
 
                   <div className="p-3 rounded-lg bg-slate-900 border border-rose-500/30 space-y-1">
@@ -3226,8 +3439,26 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', fontSize: '10px' }}>
                 <div><span style={{ color: '#64748b' }}>ทำเลที่ตั้ง:</span> <strong>ตำบล{plot.subdistrict || '-'} อำเภอ{plot.district || '-'} จังหวัด{plot.province || '-'}</strong></div>
                 <div><span style={{ color: '#64748b' }}>ประเภทการใช้ประโยชน์:</span> <strong>{plot.landType || '-'}</strong></div>
-                <div><span style={{ color: '#64748b' }}>เลขที่โฉนด / เอกสารสิทธิ์:</span> <strong style={{ color: '#047857' }}>{plot.primaryDeedNumber || '-'}</strong></div>
-                <div><span style={{ color: '#64748b' }}>เนื้อที่ดินรวม:</span> <strong style={{ color: '#047857' }}>{formatThaiArea(plot.rai, plot.ngan, plot.sqWah)} ({(plot.totalSqWah || 0).toLocaleString()} ตร.ว. / {plot.totalRai || 0} ไร่)</strong></div>
+                <div><span style={{ color: '#64748b' }}>เลขโฉนด / อ.ช. 2:</span> <strong style={{ color: '#047857' }}>{plot.condoInfo?.condoDeedNumber || plot.primaryDeedNumber || '-'}</strong></div>
+                <div>
+                  <span style={{ color: '#64748b' }}>{(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0 ? 'พื้นที่ใช้สอยห้องชุด:' : 'เนื้อที่ดินรวม:'}</span>{' '}
+                  <strong style={{ color: '#047857' }}>
+                    {(plot.totalSqWah || 0) === 0 && (plot.condoInfo?.usableAreaSqm || 0) > 0
+                      ? `${Number(plot.condoInfo?.usableAreaSqm).toLocaleString('th-TH')} ตร.ม.`
+                      : `${formatThaiArea(plot.rai, plot.ngan, plot.sqWah)} (${(plot.totalSqWah || 0).toLocaleString()} ตร.ว. / ${plot.totalRai || 0} ไร่)`}
+                  </strong>
+                </div>
+                {isCondoOrJuristicPlot(plot) && plot.condoInfo?.projectName && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <span style={{ color: '#64748b' }}>โครงการคอนโด / ห้องชุด:</span>{' '}
+                    <strong>
+                      {plot.condoInfo.projectName}
+                      {plot.condoInfo.buildingOrTower ? ` อาคาร ${plot.condoInfo.buildingOrTower}` : ''}
+                      {plot.condoInfo.floorNumber ? ` ชั้น ${plot.condoInfo.floorNumber}` : ''}
+                      {plot.condoInfo.unitNumber ? ` ห้อง ${plot.condoInfo.unitNumber}` : ''}
+                    </strong>
+                  </div>
+                )}
                 <div><span style={{ color: '#64748b' }}>พิกัดดาวเทียม (GPS):</span> <strong>{plot.latitude && plot.longitude ? `${plot.latitude.toFixed(5)}, ${plot.longitude.toFixed(5)}` : 'ระบุในแผนที่'}</strong></div>
                 <div><span style={{ color: '#64748b' }}>ระยะเวลาถือครอง:</span> <strong>{holdingInfo.formattedDuration} ({monthsHeld} เดือน)</strong></div>
               </div>
@@ -3413,7 +3644,28 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
               </table>
             </div>
 
-            {/* Section 6: ข้อมูลโฉนดย่อย (Sub-Parcels) หรือการแบ่งแปลง */}
+            {/* Section 6: ข้อมูลโฉนดย่อย หรือ ข้อมูลคอนโดมิเนียมและนิติบุคคลอาคารชุด */}
+            {isCondoOrJuristicPlot(plot) && (() => {
+              const c = plot.condoInfo || {};
+              const annualCommon = calculateAnnualCommonFee(c);
+              const debtFreeText = getDebtFreeCertMeta(c.debtFreeCertStatus).printText;
+              return (
+                <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', padding: '8px 14px', backgroundColor: '#ffffff' }}>
+                  <h3 style={{ fontSize: '11px', fontWeight: 'bold', color: '#0f172a', margin: '0 0 4px 0', borderBottom: '1px solid #cbd5e1', paddingBottom: '2px' }}>
+                    🏢 ข้อมูลคอนโดมิเนียม &amp; นิติบุคคลอาคารชุด (Condominium &amp; Juristic Person)
+                  </h3>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '4px 10px', fontSize: '9.5px' }}>
+                    <div><span style={{ color: '#64748b' }}>โครงการ/อาคาร/ห้อง:</span> <strong>{[c.projectName, c.buildingOrTower ? `อาคาร ${c.buildingOrTower}` : '', c.floorNumber ? `ชั้น ${c.floorNumber}` : '', c.unitNumber ? `ห้อง ${c.unitNumber}` : ''].filter(Boolean).join(' • ') || '-'}</strong></div>
+                    <div><span style={{ color: '#64748b' }}>เลข อ.ช. 2 / พื้นที่:</span> <strong>{c.condoDeedNumber || plot.primaryDeedNumber || '-'} ({c.usableAreaSqm ? `${c.usableAreaSqm} ตร.ม.` : formatAreaOrCondo(plot)})</strong></div>
+                    <div><span style={{ color: '#64748b' }}>ชื่อนิติบุคคลอาคารชุด:</span> <strong>{c.juristicName || '-'}{c.juristicRegNumber ? ` (${c.juristicRegNumber})` : ''}</strong></div>
+                    <div><span style={{ color: '#64748b' }}>ผู้จัดการ &amp; เบอร์นิติฯ:</span> <strong>{[c.juristicManagerName, c.juristicPhone].filter(Boolean).join(' • ') || '-'}</strong></div>
+                    <div><span style={{ color: '#64748b' }}>ค่าส่วนกลาง:</span> <strong>{annualCommon > 0 ? `${formatCurrency(annualCommon)}/ปี` : '-'}{c.commonFeePerSqm ? ` (${c.commonFeePerSqm} บ./ตร.ม.)` : ''}</strong></div>
+                    <div><span style={{ color: '#64748b' }}>สถานะใบปลอดหนี้:</span> <strong>{debtFreeText}{c.commonFeePaidUntil ? ` (ชำระถึง ${c.commonFeePaidUntil})` : ''}</strong></div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', padding: '8px 14px', backgroundColor: '#ffffff' }}>
               <h3 style={{ fontSize: '11px', fontWeight: 'bold', color: '#0f172a', margin: '0 0 4px 0', borderBottom: '1px solid #cbd5e1', paddingBottom: '2px' }}>
                 🗂️ 6. ข้อมูลการแบ่งแยกแปลงย่อย (Sub-Parcels)
@@ -3443,7 +3695,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                 </table>
               ) : (
                 <div style={{ fontSize: '9.5px', color: '#64748b' }}>
-                  แปลงนี้เป็นโฉนดเดี่ยวแปลงหลัก ไม่มีการแบ่งแยกแปลงย่อย (โฉนดเลขที่ {plot.primaryDeedNumber || '-'})
+                  แปลงนี้เป็นเอกสารสิทธิ์หลักรายการเดียว ไม่มีการแบ่งแยกแปลงย่อย ({plot.condoInfo?.condoDeedNumber ? `อ.ช. 2 เลขที่ ${plot.condoInfo.condoDeedNumber}` : `โฉนดเลขที่ ${plot.primaryDeedNumber || '-'}`})
                 </div>
               )}
             </div>

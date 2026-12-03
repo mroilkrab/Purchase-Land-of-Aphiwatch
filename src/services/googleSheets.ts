@@ -1,4 +1,5 @@
 import { LandPlot, PortfolioSettings } from '../types/land';
+import { formatCondoSummaryForExport } from '../utils/condo';
 
 export interface ExportToSheetResult {
   spreadsheetId: string;
@@ -71,6 +72,12 @@ export const formatLandPlotsForSheet = (
 
   // Data rows
   plots.forEach((plot) => {
+    const condoSummary = formatCondoSummaryForExport(plot);
+    const baseNotes = (plot.notes || '').trim();
+    const exportNotes = condoSummary && !baseNotes.includes('[คอนโด/นิติฯ:')
+      ? [baseNotes, condoSummary].filter(Boolean).join(' ')
+      : baseNotes;
+
     if (plot.subParcels && plot.subParcels.length > 1) {
       const firstSp = plot.subParcels[0];
       rows.push([
@@ -105,7 +112,7 @@ export const formatLandPlotsForSheet = (
         plot.soldPrice ? plot.soldPrice.toLocaleString('th-TH') : '-',
         plot.commissionFee ? plot.commissionFee.toLocaleString('th-TH') : '-',
         plot.netReceived ? plot.netReceived.toLocaleString('th-TH') : '-',
-        plot.notes || '',
+        exportNotes,
       ]);
 
       // Subsequent sub-parcels
@@ -180,7 +187,7 @@ export const formatLandPlotsForSheet = (
         plot.soldPrice ? plot.soldPrice.toLocaleString('th-TH') : '-',
         plot.commissionFee ? plot.commissionFee.toLocaleString('th-TH') : '-',
         plot.netReceived ? plot.netReceived.toLocaleString('th-TH') : '-',
-        plot.notes || '',
+        exportNotes,
       ]);
     }
   });

@@ -403,15 +403,6 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 relative z-10">
-          {onNavigateToMap && (
-            <button
-              onClick={() => onNavigateToMap()}
-              className="px-4 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer"
-            >
-              <MapPin className="w-4 h-4 text-emerald-400" />
-              แผนที่พิกัดที่ดิน
-            </button>
-          )}
           {onNavigateToReports && (
             <button
               onClick={onNavigateToReports}

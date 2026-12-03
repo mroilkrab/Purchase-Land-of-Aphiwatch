@@ -12,7 +12,6 @@ import {
   LogIn, 
   LogOut,
   Sparkles,
-  MapPin,
   BarChart3,
   Type,
   ChevronDown,
@@ -37,8 +36,8 @@ import {
 } from '../utils/systemLinks';
 
 interface NavbarProps {
-  activeTab: 'dashboard' | 'table' | 'map' | 'reports' | 'simulator' | 'artifact' | 'settings';
-  setActiveTab: (tab: 'dashboard' | 'table' | 'map' | 'reports' | 'simulator' | 'artifact' | 'settings') => void;
+  activeTab: 'dashboard' | 'table' | 'reports' | 'simulator' | 'artifact' | 'settings';
+  setActiveTab: (tab: 'dashboard' | 'table' | 'reports' | 'simulator' | 'artifact' | 'settings') => void;
   user: User | null;
   onLogin: () => void;
   onLogout: () => void;
@@ -557,18 +556,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <LayoutDashboard className="w-3.5 h-3.5" />
             แดชบอร์ด & KPI
-          </button>
-
-          <button
-            onClick={() => setActiveTab('map')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'map'
-                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-            }`}
-          >
-            <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-            แผนที่พิกัดดาวเทียม (Map)
           </button>
 
           <button

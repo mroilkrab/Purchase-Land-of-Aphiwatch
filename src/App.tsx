@@ -32,7 +32,6 @@ import { Navbar } from './components/Navbar';
 
 import { KPIDashboard } from './components/KPIDashboard';
 import { LandTable } from './components/LandTable';
-import { LandMapView } from './components/LandMapView';
 import { ReportsView } from './components/ReportsView';
 import { KPISimulator } from './components/KPISimulator';
 import { LiveArtifactView } from './components/LiveArtifactView';
@@ -47,7 +46,7 @@ import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 export default function App() {
   const [plots, setPlots] = useState<LandPlot[]>(() => loadPlotsFromStorage());
   const [settings, setSettings] = useState<PortfolioSettings>(() => loadSettingsFromStorage());
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'table' | 'map' | 'reports' | 'simulator' | 'artifact' | 'settings'>('table');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'table' | 'reports' | 'simulator' | 'artifact' | 'settings'>('table');
 
   // Modals state
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -63,6 +62,7 @@ export default function App() {
   // Real-time cross-page navigation & focus state
   const [focusedMapPlotId, setFocusedMapPlotId] = useState<string | null>(null);
   const [mapFocusNonce, setMapFocusNonce] = useState(0);
+  const [tableViewResetNonce, setTableViewResetNonce] = useState(0);
   const [simulatorPlotId, setSimulatorPlotId] = useState<string | null>(null);
   const [simulatorFocusNonce, setSimulatorFocusNonce] = useState(0);
   const [lastSavedMapPlot, setLastSavedMapPlot] = useState<LandPlot | null>(null);
@@ -181,7 +181,7 @@ export default function App() {
     setSelectedPlotForDetail(null);
     setFocusedMapPlotId(plot.id);
     setMapFocusNonce((n) => n + 1);
-    setActiveTab('map');
+    setActiveTab('table');
   };
 
   const handleOpenSimulatorForPlot = (plotId?: string) => {
@@ -554,6 +554,9 @@ export default function App() {
             setSettingsInitialTab('storage');
             setSettingsTabNonce((n) => n + 1);
           }
+          if (tab === 'table') {
+            setTableViewResetNonce((n) => n + 1);
+          }
           setActiveTab(tab);
         }}
         user={user}
@@ -589,13 +592,16 @@ export default function App() {
             kpis={kpis}
             settings={settings}
             onNavigateToSimulator={(plotId) => handleOpenSimulatorForPlot(plotId)}
-            onNavigateToTable={() => setActiveTab('table')}
+            onNavigateToTable={() => {
+              setTableViewResetNonce((n) => n + 1);
+              setActiveTab('table');
+            }}
             onNavigateToMap={(plotId) => {
               if (plotId) {
                 setFocusedMapPlotId(plotId);
                 setMapFocusNonce((n) => n + 1);
               }
-              setActiveTab('map');
+              setActiveTab('table');
             }}
             onNavigateToReports={() => setActiveTab('reports')}
             onSelectPlot={(plot) => setSelectedPlotForDetail(plot)}
@@ -606,6 +612,7 @@ export default function App() {
               } else {
                 setTableSearchQuery(query);
               }
+              setTableViewResetNonce((n) => n + 1);
               setActiveTab('table');
             }}
           />
@@ -618,6 +625,10 @@ export default function App() {
             initialStatusFilter={tableStatusFilter}
             onSelectPlot={(plot) => setSelectedPlotForDetail(plot)}
             onOpenOnMap={handleOpenPlotOnSatelliteMap}
+            onUpdatePlot={handleSavePlot}
+            focusedMapPlotId={focusedMapPlotId}
+            mapFocusNonce={mapFocusNonce}
+            tableResetNonce={tableViewResetNonce}
             onEditPlot={(plot) => {
               if (!hasPermission(currentUserRole, 'canEdit')) {
                 showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ดูและพิมพ์รายงานได้เท่านั้น');
@@ -646,34 +657,6 @@ export default function App() {
             settings={settings}
             userRole={currentUserRole}
             onConnectSheetsScope={handleConnectSheetsScope}
-          />
-        )}
-
-
-
-        {activeTab === 'map' && (
-          <LandMapView
-            plots={plots}
-            onSelectPlot={(plot) => setSelectedPlotForDetail(plot)}
-            onEditPlot={(plot) => {
-              if (!hasPermission(currentUserRole, 'canEdit')) {
-                showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ดูและพิมพ์รายงานได้เท่านั้น');
-                return;
-              }
-              setEditingPlot(plot);
-              setIsFormOpen(true);
-            }}
-            onUpdatePlot={handleSavePlot}
-            onAddNewPlot={() => {
-              if (!hasPermission(currentUserRole, 'canCreate')) {
-                showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ไม่สามารถเพิ่มแปลงที่ดินได้');
-                return;
-              }
-              setEditingPlot(null);
-              setIsFormOpen(true);
-            }}
-            focusedPlotId={focusedMapPlotId}
-            focusNonce={mapFocusNonce}
           />
         )}
 
@@ -806,7 +789,6 @@ export default function App() {
             showToast('📄 เปิดหน้าพิมพ์รายงานและสรุปข้อมูล A4 แล้ว');
           }}
           onSyncSheet={handleManualSyncSheet}
-          onOpenMap={() => setActiveTab('map')}
           isSyncingSheet={isSyncingSheet}
           canCreate={hasPermission(currentUserRole, 'canCreate')}
         />
@@ -817,7 +799,7 @@ export default function App() {
         <div className="fixed bottom-6 left-6 sm:left-auto sm:right-24 z-50 flex flex-wrap items-center gap-2.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium shadow-2xl shadow-emerald-600/40 animate-fade-in border border-emerald-400/30">
           <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
           <span>{toastMessage}</span>
-          {lastSavedMapPlot && activeTab !== 'map' && (
+          {lastSavedMapPlot && (
             <button
               type="button"
               onClick={() => handleOpenPlotOnSatelliteMap(lastSavedMapPlot)}

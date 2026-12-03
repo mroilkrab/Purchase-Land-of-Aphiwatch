@@ -5,7 +5,6 @@ import {
   FileText, 
   PlusCircle, 
   FileSpreadsheet, 
-  MapPin, 
   RefreshCw, 
   Sparkles,
   Printer,
@@ -16,7 +15,6 @@ interface QuickActionFabProps {
   onAddNewPlot: () => void;
   onGenerateReport: () => void;
   onSyncSheet?: () => void;
-  onOpenMap?: () => void;
   isSyncingSheet?: boolean;
   canCreate?: boolean;
 }
@@ -25,7 +23,6 @@ export const QuickActionFab: React.FC<QuickActionFabProps> = ({
   onAddNewPlot,
   onGenerateReport,
   onSyncSheet,
-  onOpenMap,
   isSyncingSheet = false,
   canCreate = true,
 }) => {
@@ -132,24 +129,6 @@ export const QuickActionFab: React.FC<QuickActionFabProps> = ({
               aria-label="Sync Google Sheet"
             >
               <RefreshCw className={`w-5 h-5 ${isSyncingSheet ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        )}
-
-        {/* Action 4: Open Map View (if handler provided) */}
-        {onOpenMap && (
-          <div className="flex items-center gap-3 group">
-            <span className="px-3 py-1.5 rounded-xl bg-slate-900/95 text-slate-100 text-xs font-semibold shadow-xl border border-slate-700/80 backdrop-blur-md whitespace-nowrap group-hover:border-amber-500/50 group-hover:text-amber-300 transition-colors">
-              ดูแผนที่แปลงที่ดิน (Map View)
-            </span>
-            <button
-              type="button"
-              onClick={() => handleAction(onOpenMap)}
-              className="w-11 h-11 rounded-full bg-amber-600 hover:bg-amber-500 text-white flex items-center justify-center shadow-lg shadow-amber-600/30 border border-amber-400/30 transition-transform active:scale-95 hover:scale-105 cursor-pointer"
-              title="เปิดดูแผนที่พิกัดที่ดิน"
-              aria-label="Open Map View"
-            >
-              <MapPin className="w-5 h-5" />
             </button>
           </div>
         )}

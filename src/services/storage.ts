@@ -1,6 +1,7 @@
 import { LandPlot, PortfolioSettings, KPIStats } from '../types/land';
 import { INITIAL_LAND_PLOTS, DEFAULT_SETTINGS } from '../data/defaultLandData';
 import { formatCondoSummaryForExport } from '../utils/condo';
+import { broadcastPortfolioSync } from '../utils/realtimeSync';
 import { 
   savePlotsToIndexedDB, 
   loadPlotsFromIndexedDB, 
@@ -38,7 +39,7 @@ export const loadPlotsFromStorage = (): LandPlot[] => {
               }
               return initPlot;
             });
-            savePlotsToStorage(merged);
+            savePlotsToStorage(merged, false);
             return merged;
           }
         } catch (migErr) {
@@ -46,7 +47,7 @@ export const loadPlotsFromStorage = (): LandPlot[] => {
         }
       }
 
-      savePlotsToStorage(INITIAL_LAND_PLOTS);
+      savePlotsToStorage(INITIAL_LAND_PLOTS, false);
       return INITIAL_LAND_PLOTS;
     }
     const parsed = JSON.parse(raw);
@@ -58,8 +59,8 @@ export const loadPlotsFromStorage = (): LandPlot[] => {
         const match = INITIAL_LAND_PLOTS.find((d) => d.id === p.id || d.orderNumber === p.orderNumber);
         return {
           ...p,
-          latitude: p.latitude || match?.latitude,
-          longitude: p.longitude || match?.longitude,
+          latitude: p.latitude ?? match?.latitude,
+          longitude: p.longitude ?? match?.longitude,
           activityLog: p.activityLog && p.activityLog.length > 0 ? p.activityLog : match?.activityLog,
         };
       });
@@ -71,11 +72,15 @@ export const loadPlotsFromStorage = (): LandPlot[] => {
   }
 };
 
-export const savePlotsToStorage = (plots: LandPlot[]) => {
+export const savePlotsToStorage = (plots: LandPlot[], broadcast: boolean = true) => {
   // 1. Immediately persist full plots with all deed images into IndexedDB (no quota limit)
-  savePlotsToIndexedDB(plots).catch((err) => {
-    console.warn('Background IndexedDB save encountered an issue:', err);
-  });
+  savePlotsToIndexedDB(plots)
+    .then(() => {
+      if (broadcast) broadcastPortfolioSync('plots');
+    })
+    .catch((err) => {
+      console.warn('Background IndexedDB save encountered an issue:', err);
+    });
 
   // 2. Synchronize with localStorage
   try {
@@ -99,13 +104,17 @@ export const savePlotsToStorage = (plots: LandPlot[]) => {
       } catch (sess) {}
     }
   }
+
+  if (broadcast) {
+    broadcastPortfolioSync('plots');
+  }
 };
 
 export const loadSettingsFromStorage = (): PortfolioSettings => {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      saveSettingsToStorage(DEFAULT_SETTINGS);
+      saveSettingsToStorage(DEFAULT_SETTINGS, false);
       return DEFAULT_SETTINGS;
     }
     return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
@@ -115,20 +124,26 @@ export const loadSettingsFromStorage = (): PortfolioSettings => {
   }
 };
 
-export const saveSettingsToStorage = (settings: PortfolioSettings) => {
-  saveSettingsToIndexedDB(settings).catch(() => {});
+export const saveSettingsToStorage = (settings: PortfolioSettings, broadcast: boolean = true) => {
+  saveSettingsToIndexedDB(settings)
+    .then(() => {
+      if (broadcast) broadcastPortfolioSync('settings');
+    })
+    .catch(() => {});
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   } catch (e) {
     console.error('Failed to save settings:', e);
   }
+  if (broadcast) {
+    broadcastPortfolioSync('settings');
+  }
 };
 
 export const resetDataToDefault = (): { plots: LandPlot[]; settings: PortfolioSettings } => {
-  savePlotsToIndexedDB(INITIAL_LAND_PLOTS).catch(() => {});
-  saveSettingsToIndexedDB(DEFAULT_SETTINGS).catch(() => {});
-  savePlotsToStorage(INITIAL_LAND_PLOTS);
-  saveSettingsToStorage(DEFAULT_SETTINGS);
+  savePlotsToStorage(INITIAL_LAND_PLOTS, false);
+  saveSettingsToStorage(DEFAULT_SETTINGS, false);
+  broadcastPortfolioSync('all');
   return { plots: INITIAL_LAND_PLOTS, settings: DEFAULT_SETTINGS };
 };
 

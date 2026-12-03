@@ -28,10 +28,17 @@ import {
   Map as MapIcon,
   TrendingUp,
   SlidersHorizontal,
-  CheckSquare
+  CheckSquare,
+  Edit3,
+  Plus,
+  Crosshair,
+  AlertCircle,
+  Building2
 } from 'lucide-react';
 import { LandPlot, LandStatus } from '../types/land';
 import { formatCurrency, formatThaiArea } from '../services/storage';
+import { formatAreaOrCondo, isCondoOrJuristicPlot } from '../utils/condo';
+import { buildGoogleMapsUrl, getProvinceDefaultCoords } from '../utils/realtimeSync';
 
 export interface StatusConfig {
   key: LandStatus;
@@ -91,6 +98,10 @@ interface LandMapViewProps {
   plots: LandPlot[];
   onSelectPlot: (plot: LandPlot) => void;
   onEditPlot: (plot: LandPlot) => void;
+  onUpdatePlot?: (plot: LandPlot) => void;
+  onAddNewPlot?: () => void;
+  focusedPlotId?: string | null;
+  focusNonce?: number;
 }
 
 export type MapTileLayerType = 'terrain' | 'satellite' | 'street' | 'dark';
@@ -141,19 +152,31 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
   plots,
   onSelectPlot,
   onEditPlot,
+  onUpdatePlot,
+  onAddNewPlot,
+  focusedPlotId,
+  focusNonce = 0,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const labelsLayerRef = useRef<L.TileLayer | null>(null);
+  const pinDraftMarkerRef = useRef<L.Marker | null>(null);
+  const markersByIdRef = useRef<Record<string, L.Marker>>({});
 
   const [activeTileType, setActiveTileType] = useState<MapTileLayerType>('satellite');
+  const [showSatelliteLabels, setShowSatelliteLabels] = useState<boolean>(true);
   const [showLayerMenu, setShowLayerMenu] = useState<boolean>(false);
   const [selectedProvince, setSelectedProvince] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'interactive' | 'static-cards'>('interactive');
   const [activePlot, setActivePlot] = useState<LandPlot | null>(plots[0] || null);
   const [copiedCoords, setCopiedCoords] = useState<string | null>(null);
+
+  // Interactive Click-to-Pin on Satellite Map state
+  const [pinningPlot, setPinningPlot] = useState<LandPlot | null>(null);
+  const [pinDraftCoords, setPinDraftCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Full-screen map state
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -202,12 +225,27 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
   const [isFilterSidebarOpen, setIsFilterSidebarOpen] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Filter plots that have valid coordinates
+  // Filter plots that have valid coordinates vs unpinned plots
   const plotsWithCoords = useMemo(() => {
     return plots.filter(
       (p) => typeof p.latitude === 'number' && typeof p.longitude === 'number' && !isNaN(p.latitude) && !isNaN(p.longitude)
     );
   }, [plots]);
+
+  const plotsWithoutCoords = useMemo(() => {
+    return plots.filter(
+      (p) => typeof p.latitude !== 'number' || typeof p.longitude !== 'number' || isNaN(p.latitude) || isNaN(p.longitude)
+    );
+  }, [plots]);
+
+  // Real-time sync of activePlot & pinningPlot whenever plots array updates
+  useEffect(() => {
+    setActivePlot((prev) => {
+      if (!prev) return plotsWithCoords[0] || plots[0] || null;
+      return plots.find((p) => p.id === prev.id) || plotsWithCoords[0] || plots[0] || null;
+    });
+    setPinningPlot((prev) => (prev ? plots.find((p) => p.id === prev.id) || null : null));
+  }, [plots, plotsWithCoords]);
 
   // Rich plot count, area, and financial statistics per status
   const statusStats = useMemo(() => {
@@ -324,7 +362,23 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
     }
   };
 
-  const provinces = Array.from(new Set(plots.map((p) => p.province).filter(Boolean)));
+  // Dynamic province summary derived in real time from all plots
+  const provinceSummary = useMemo(() => {
+    const map = new Map<string, { province: string; totalCount: number; pinnedCount: number }>();
+    plots.forEach((p) => {
+      const prov = (p.province || '').trim();
+      if (!prov) return;
+      const existing = map.get(prov) || { province: prov, totalCount: 0, pinnedCount: 0 };
+      existing.totalCount += 1;
+      if (typeof p.latitude === 'number' && typeof p.longitude === 'number' && !isNaN(p.latitude) && !isNaN(p.longitude)) {
+        existing.pinnedCount += 1;
+      }
+      map.set(prov, existing);
+    });
+    return Array.from(map.values()).sort((a, b) => b.totalCount - a.totalCount);
+  }, [plots]);
+
+  const provinces = useMemo(() => provinceSummary.map((item) => item.province), [provinceSummary]);
 
   // Tile layer configurations for Leaflet
   const getTileConfig = (type: MapTileLayerType) => {
@@ -357,12 +411,11 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
     }
   };
 
-  // Initialize Map
+  // Clean up on unmount & init map
   useEffect(() => {
     if (!mapContainerRef.current || viewMode !== 'interactive') return;
 
     if (!mapInstanceRef.current) {
-      // Default center: Thailand (between Nakhon Sawan and Bangkok)
       const map = L.map(mapContainerRef.current, {
         center: [15.2, 100.4],
         zoom: 7,
@@ -371,23 +424,29 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
       L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-      // Add base tile layer
       const cfg = getTileConfig(activeTileType);
       const baseTile = L.tileLayer(cfg.url, {
         attribution: cfg.attribution,
         maxZoom: cfg.maxZoom,
       }).addTo(map);
-
       tileLayerRef.current = baseTile;
 
-      // Layer group for pins
+      if (activeTileType === 'satellite' && showSatelliteLabels) {
+        labelsLayerRef.current = L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+          { maxZoom: 19, opacity: 0.9 }
+        ).addTo(map);
+      }
+
       const markersLayer = L.layerGroup().addTo(map);
       markersLayerRef.current = markersLayer;
       mapInstanceRef.current = map;
     }
 
     return () => {
-      // Clean up on unmount
+      if (pinDraftMarkerRef.current) {
+        pinDraftMarkerRef.current = null;
+      }
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
@@ -395,95 +454,115 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
     };
   }, [viewMode]);
 
-  // Update Tile Layer when layer type changes
+  // Update Tile Layer & Satellite Labels Overlay when layer type or label toggle changes
   useEffect(() => {
-    if (!mapInstanceRef.current) return;
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
     if (tileLayerRef.current) {
-      mapInstanceRef.current.removeLayer(tileLayerRef.current);
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
     }
+    if (labelsLayerRef.current) {
+      map.removeLayer(labelsLayerRef.current);
+      labelsLayerRef.current = null;
+    }
+
     const cfg = getTileConfig(activeTileType);
     const newTile = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: cfg.maxZoom,
-    }).addTo(mapInstanceRef.current);
+    }).addTo(map);
     tileLayerRef.current = newTile;
-  }, [activeTileType]);
 
-  // Update Markers when plots or filters change
+    if (activeTileType === 'satellite' && showSatelliteLabels) {
+      labelsLayerRef.current = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 19, opacity: 0.9 }
+      ).addTo(map);
+    }
+  }, [activeTileType, showSatelliteLabels]);
+
+  // Update Markers whenever filteredPlots or viewMode changes
   useEffect(() => {
     if (!mapInstanceRef.current || !markersLayerRef.current) return;
 
     markersLayerRef.current.clearLayers();
+    markersByIdRef.current = {};
 
     const bounds = L.latLngBounds([]);
 
     filteredPlots.forEach((plot) => {
-      if (!plot.latitude || !plot.longitude) return;
+      if (typeof plot.latitude !== 'number' || typeof plot.longitude !== 'number') return;
 
       const latLng: [number, number] = [plot.latitude, plot.longitude];
       bounds.extend(latLng);
 
-      // Pin Color by status
       let badgeColor = 'bg-emerald-500 text-slate-950 border-emerald-300';
       if (plot.status === 'sold') badgeColor = 'bg-rose-500 text-white border-rose-300';
       else if (plot.status === 'consignment') badgeColor = 'bg-amber-500 text-slate-950 border-amber-300';
       else if (plot.status === 'for_sale') badgeColor = 'bg-cyan-500 text-slate-950 border-cyan-300';
 
-      // Custom HTML Marker Pin with Plot Number
+      const isFocused = focusedPlotId === plot.id || activePlot?.id === plot.id;
       const customIcon = L.divIcon({
         className: 'custom-plot-marker',
         html: `
           <div class="relative group cursor-pointer flex flex-col items-center">
-            <div class="px-2 py-1 rounded-full shadow-xl font-bold font-mono text-xs flex items-center gap-1 border-2 ${badgeColor} transition-transform group-hover:scale-115">
+            <div class="px-2 py-1 rounded-full shadow-xl font-bold font-mono text-xs flex items-center gap-1 border-2 ${badgeColor} ${isFocused ? 'ring-4 ring-white/70 scale-110' : ''} transition-transform group-hover:scale-115">
               <span>#${plot.orderNumber}</span>
             </div>
             <div class="w-2 h-2 -mt-1 rotate-45 ${badgeColor}"></div>
           </div>
         `,
-        iconSize: [36, 36],
-        iconAnchor: [18, 30],
-        popupAnchor: [0, -32],
+        iconSize: [40, 40],
+        iconAnchor: [20, 32],
+        popupAnchor: [0, -34],
       });
 
       const marker = L.marker(latLng, { icon: customIcon });
+      const areaDisplay = formatAreaOrCondo(plot);
+      const isCondo = isCondoOrJuristicPlot(plot);
 
-      // Popup Content
       const popupHtml = document.createElement('div');
-      popupHtml.className = 'text-xs text-slate-200 space-y-2 min-w-[220px]';
+      popupHtml.className = 'text-xs text-slate-200 space-y-2 min-w-[235px]';
       popupHtml.innerHTML = `
         <div class="border-b border-slate-700/80 pb-2">
           <div class="flex items-center justify-between gap-2">
             <span class="font-bold text-white text-sm">#${plot.orderNumber} ${plot.title}</span>
           </div>
+          ${isCondo ? `<div class="text-[10px] text-cyan-300 font-semibold mt-0.5">🏢 ${plot.condoInfo?.projectName || 'คอนโดมิเนียม / ห้องชุด'}</div>` : ''}
           <div class="text-[11px] text-slate-400 mt-0.5">
-            ${plot.subdistrict}, ${plot.district}, ${plot.province}
+            ${plot.subdistrict || '-'}, ${plot.district || '-'}, ${plot.province || '-'}
           </div>
         </div>
 
         <div class="space-y-1 text-[11px]">
-          <div class="flex justify-between">
-            <span class="text-slate-400">เนื้อที่:</span>
-            <span class="font-mono font-semibold text-amber-300">${formatThaiArea(plot.rai, plot.ngan, plot.sqWah)} (${plot.totalSqWah} ตร.ว.)</span>
+          <div class="flex justify-between gap-2">
+            <span class="text-slate-400">${isCondo ? 'ขนาดพื้นที่:' : 'เนื้อที่:'}</span>
+            <span class="font-mono font-semibold text-amber-300 text-right">${areaDisplay}</span>
           </div>
-          <div class="flex justify-between">
+          <div class="flex justify-between gap-2">
             <span class="text-slate-400">ต้นทุนรวม:</span>
             <span class="font-mono font-bold text-white">${formatCurrency(plot.totalCost)}</span>
           </div>
           ${plot.targetSalePrice > 0 ? `
-            <div class="flex justify-between">
+            <div class="flex justify-between gap-2">
               <span class="text-emerald-400">ราคาตั้งใจขาย (KPI):</span>
               <span class="font-mono font-semibold text-emerald-300">${formatCurrency(plot.targetSalePrice)}</span>
             </div>
           ` : ''}
           <div class="flex justify-between text-slate-400 pt-1 border-t border-slate-800">
-            <span>พิกัด GPS:</span>
-            <span class="font-mono text-slate-300">${plot.latitude?.toFixed(4)}, ${plot.longitude?.toFixed(4)}</span>
+            <span>พิกัดดาวเทียม:</span>
+            <span class="font-mono text-slate-300">${plot.latitude.toFixed(5)}, ${plot.longitude.toFixed(5)}</span>
           </div>
         </div>
 
-        <div class="pt-2 flex gap-1.5 border-t border-slate-800">
+        <div class="pt-2 flex flex-wrap gap-1.5 border-t border-slate-800">
           <button id="btn-view-${plot.id}" class="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] text-center cursor-pointer transition-colors">
             ดูรายละเอียด
+          </button>
+          <button id="btn-repin-${plot.id}" class="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white text-[11px] border border-slate-700 cursor-pointer transition-colors" title="ย้ายหมุดพิกัดดาวเทียมใหม่">
+            ปักหมุด
           </button>
           ${plot.mapsUrl ? `
             <a href="${plot.mapsUrl}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 text-[11px] border border-slate-700 flex items-center justify-center">
@@ -493,53 +572,216 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
         </div>
       `;
 
-      // Attach button listener inside popup
       marker.bindPopup(popupHtml);
       marker.on('popupopen', () => {
         setActivePlot(plot);
-        const btn = document.getElementById(`btn-view-${plot.id}`);
-        if (btn) {
-          btn.onclick = () => onSelectPlot(plot);
+        const viewBtn = document.getElementById(`btn-view-${plot.id}`);
+        if (viewBtn) viewBtn.onclick = () => onSelectPlot(plot);
+        const repinBtn = document.getElementById(`btn-repin-${plot.id}`);
+        if (repinBtn) {
+          repinBtn.onclick = () => {
+            marker.closePopup();
+            startInteractivePinning(plot);
+          };
         }
       });
 
       marker.addTo(markersLayerRef.current!);
+      markersByIdRef.current[plot.id] = marker;
     });
 
-    // Auto zoom map to fit markers
-    if (filteredPlots.length > 0 && bounds.isValid()) {
+    if (!pinningPlot && filteredPlots.length > 0 && bounds.isValid() && !focusedPlotId) {
       mapInstanceRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
     }
-  }, [filteredPlots, viewMode]);
+  }, [filteredPlots, viewMode, activePlot?.id, focusedPlotId, pinningPlot]);
 
-  // Quick zoom to specific region
-  const handleZoomToRegion = (region: 'all' | 'nakhonsawan' | 'bangkok' | 'phetchabun') => {
-    if (!mapInstanceRef.current) return;
-    switch (region) {
-      case 'nakhonsawan':
-        mapInstanceRef.current.flyTo([15.6835, 100.2285], 12);
-        setSelectedProvince('นครสวรรค์');
-        break;
-      case 'bangkok':
-        mapInstanceRef.current.flyTo([13.875, 100.61], 12);
-        setSelectedProvince('กรุงเทพฯ');
-        break;
-      case 'phetchabun':
-        mapInstanceRef.current.flyTo([15.986, 101.072], 12);
-        setSelectedProvince('เพชรบูรณ์');
-        break;
-      case 'all':
-      default:
-        setSelectedProvince('all');
-        mapInstanceRef.current.flyTo([15.0, 100.5], 7);
-        break;
+  // Interactive click-to-pin mode on satellite map
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || viewMode !== 'interactive') return;
+
+    if (pinDraftMarkerRef.current) {
+      map.removeLayer(pinDraftMarkerRef.current);
+      pinDraftMarkerRef.current = null;
     }
+
+    if (!pinningPlot) return;
+
+    const createDraftIcon = () =>
+      L.divIcon({
+        className: 'custom-plot-marker',
+        html: `
+          <div class="flex flex-col items-center animate-bounce">
+            <div class="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-bold font-mono text-xs shadow-2xl border-2 border-white whitespace-nowrap">
+              📍 หมุดใหม่ #${pinningPlot.orderNumber}
+            </div>
+            <div class="w-2.5 h-2.5 bg-amber-400 -mt-1 rotate-45 border border-white"></div>
+          </div>
+        `,
+        iconSize: [96, 38],
+        iconAnchor: [48, 32],
+      });
+
+    if (pinDraftCoords) {
+      const draftMarker = L.marker([pinDraftCoords.lat, pinDraftCoords.lng], {
+        icon: createDraftIcon(),
+        draggable: true,
+      }).addTo(map);
+      draftMarker.on('dragend', (ev) => {
+        const pos = ev.target.getLatLng();
+        setPinDraftCoords({ lat: pos.lat, lng: pos.lng });
+      });
+      pinDraftMarkerRef.current = draftMarker;
+    }
+
+    const handleMapClickForPin = (ev: L.LeafletMouseEvent) => {
+      const { lat, lng } = ev.latlng;
+      setPinDraftCoords({ lat, lng });
+      if (pinDraftMarkerRef.current) {
+        pinDraftMarkerRef.current.setLatLng([lat, lng]);
+      } else {
+        const draftMarker = L.marker([lat, lng], {
+          icon: createDraftIcon(),
+          draggable: true,
+        }).addTo(map);
+        draftMarker.on('dragend', (dragEv) => {
+          const pos = dragEv.target.getLatLng();
+          setPinDraftCoords({ lat: pos.lat, lng: pos.lng });
+        });
+        pinDraftMarkerRef.current = draftMarker;
+      }
+    };
+
+    map.on('click', handleMapClickForPin);
+
+    return () => {
+      map.off('click', handleMapClickForPin);
+      if (pinDraftMarkerRef.current) {
+        map.removeLayer(pinDraftMarkerRef.current);
+        pinDraftMarkerRef.current = null;
+      }
+    };
+  }, [pinningPlot, pinDraftCoords, viewMode]);
+
+  const startInteractivePinning = (plot: LandPlot) => {
+    setViewMode('interactive');
+    setPinningPlot(plot);
+    const hasCoords = typeof plot.latitude === 'number' && typeof plot.longitude === 'number' && !isNaN(plot.latitude) && !isNaN(plot.longitude);
+    if (hasCoords) {
+      setPinDraftCoords({ lat: Number(plot.latitude), lng: Number(plot.longitude) });
+      mapInstanceRef.current?.flyTo([Number(plot.latitude), Number(plot.longitude)], 16, { duration: 0.9 });
+    } else {
+      setPinDraftCoords(null);
+      const [provLat, provLng] = getProvinceDefaultCoords(plot.province);
+      mapInstanceRef.current?.flyTo([provLat, provLng], 12, { duration: 0.9 });
+    }
+  };
+
+  const handleConfirmPinCoordinates = () => {
+    if (!pinningPlot || !pinDraftCoords || !onUpdatePlot) return;
+    const fixedLat = Number(pinDraftCoords.lat.toFixed(6));
+    const fixedLng = Number(pinDraftCoords.lng.toFixed(6));
+    const updatedPlot: LandPlot = {
+      ...pinningPlot,
+      latitude: fixedLat,
+      longitude: fixedLng,
+      mapsUrl: buildGoogleMapsUrl(fixedLat, fixedLng),
+      updatedAt: new Date().toISOString(),
+    };
+    onUpdatePlot(updatedPlot);
+    setPinningPlot(null);
+    setPinDraftCoords(null);
+    setActivePlot(updatedPlot);
+    setTimeout(() => {
+      mapInstanceRef.current?.flyTo([fixedLat, fixedLng], 16, { duration: 0.8 });
+      const marker = markersByIdRef.current[updatedPlot.id];
+      if (marker) marker.openPopup();
+    }, 150);
+  };
+
+  // Focus specific plot when navigated here from Table, Detail Modal, KPI Dashboard, or newly added plot
+  useEffect(() => {
+    if (!focusedPlotId || plots.length === 0) return;
+    const target = plots.find((p) => p.id === focusedPlotId);
+    if (!target) return;
+
+    setActivePlot(target);
+    setViewMode('interactive');
+
+    // Ensure status/province filters don't hide the focused plot
+    setSelectedProvince('all');
+    setSearchQuery('');
+    setSelectedStatuses((prev) => {
+      if (prev.has(target.status)) return prev;
+      const next = new Set(prev);
+      next.add(target.status);
+      return next;
+    });
+
+    const hasCoords =
+      typeof target.latitude === 'number' &&
+      typeof target.longitude === 'number' &&
+      !isNaN(target.latitude) &&
+      !isNaN(target.longitude);
+
+    if (hasCoords) {
+      setPinningPlot(null);
+      setTimeout(() => {
+        if (mapInstanceRef.current) {
+          mapInstanceRef.current.flyTo([Number(target.latitude), Number(target.longitude)], 16, { duration: 1.0 });
+        }
+        const marker = markersByIdRef.current[target.id];
+        if (marker) {
+          marker.openPopup();
+        }
+      }, 220);
+    } else {
+      startInteractivePinning(target);
+    }
+  }, [focusedPlotId, focusNonce]);
+
+  // Quick zoom dynamically to any province or all plots
+  const handleZoomToProvince = (provinceName: string) => {
+    setSelectedProvince(provinceName);
+    if (!mapInstanceRef.current) return;
+
+    if (provinceName === 'all') {
+      const bounds = L.latLngBounds([]);
+      plotsWithCoords.forEach((p) => {
+        if (p.latitude && p.longitude) bounds.extend([p.latitude, p.longitude]);
+      });
+      if (bounds.isValid()) {
+        mapInstanceRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 13 });
+      } else {
+        mapInstanceRef.current.flyTo([15.0, 100.5], 7);
+      }
+      return;
+    }
+
+    const provPlots = plotsWithCoords.filter((p) => p.province === provinceName);
+    if (provPlots.length > 0) {
+      const bounds = L.latLngBounds([]);
+      provPlots.forEach((p) => {
+        if (p.latitude && p.longitude) bounds.extend([p.latitude, p.longitude]);
+      });
+      if (bounds.isValid()) {
+        mapInstanceRef.current.fitBounds(bounds, { padding: [60, 60], maxZoom: 14 });
+        return;
+      }
+    }
+
+    const [lat, lng] = getProvinceDefaultCoords(provinceName);
+    mapInstanceRef.current.flyTo([lat, lng], 12);
   };
 
   const handleFlyToPlot = (plot: LandPlot) => {
     setActivePlot(plot);
-    if (mapInstanceRef.current && plot.latitude && plot.longitude) {
-      mapInstanceRef.current.flyTo([plot.latitude, plot.longitude], 15, { duration: 1.2 });
+    if (mapInstanceRef.current && typeof plot.latitude === 'number' && typeof plot.longitude === 'number') {
+      mapInstanceRef.current.flyTo([plot.latitude, plot.longitude], 15, { duration: 1.1 });
+      const marker = markersByIdRef.current[plot.id];
+      if (marker) marker.openPopup();
+    } else {
+      startInteractivePinning(plot);
     }
   };
 
@@ -576,6 +818,17 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
         {/* View Switcher & Basemap Layer Switcher */}
         <div className="flex flex-wrap items-center gap-2">
+          {onAddNewPlot && (
+            <button
+              type="button"
+              onClick={onAddNewPlot}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-emerald-600/25 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>เพิ่มแปลง / ปักหมุด</span>
+            </button>
+          )}
+
           {/* View mode toggle */}
           <div className="flex rounded-lg bg-slate-800 p-1 border border-slate-700">
             <button
@@ -621,6 +874,20 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                   </button>
                 );
               })}
+              {activeTileType === 'satellite' && (
+                <button
+                  type="button"
+                  onClick={() => setShowSatelliteLabels((v) => !v)}
+                  className={`px-2 py-1 rounded transition-colors cursor-pointer flex items-center gap-1 ${
+                    showSatelliteLabels
+                      ? 'bg-cyan-500/20 text-cyan-300 font-semibold border border-cyan-500/30'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="เปิด/ปิด ชื่อถนน ตำบล อำเภอ บนภาพถ่ายดาวเทียม"
+                >
+                  <span>ป้ายชื่อพื้นที่</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -652,50 +919,63 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
         </div>
       </div>
 
-      {/* Quick Region Buttons & Filters */}
+      {/* Unpinned Plots Real-Time Helper Banner */}
+      {plotsWithoutCoords.length > 0 && (
+        <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-start sm:items-center gap-2 text-amber-200">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div>
+              <span className="font-bold">
+                มี {plotsWithoutCoords.length} แปลงที่ยังไม่ได้ปักหมุดพิกัดดาวเทียม
+              </span>
+              <span className="text-amber-300/80 ml-1.5">
+                — คลิกชื่อแปลงด้านขวาเพื่อปักหมุดบนภาพดาวเทียมและอัปเดตเข้าทุกระบบทันที
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {plotsWithoutCoords.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => startInteractivePinning(p)}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 transition-colors cursor-pointer shadow-sm"
+              >
+                <Crosshair className="w-3 h-3" />
+                <span>ปักหมุด #{p.orderNumber} {p.title.slice(0, 18)}{p.title.length > 18 ? '…' : ''}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Dynamic Quick Province Buttons & Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-900/60 rounded-xl border border-slate-800 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-slate-400 font-medium">ลัดไปยังพื้นที่:</span>
           <button
-            onClick={() => handleZoomToRegion('all')}
+            onClick={() => handleZoomToProvince('all')}
             className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
               selectedProvince === 'all'
                 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 font-semibold'
                 : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
             }`}
           >
-            🇹🇭 ภาพรวมทั้งหมด ({plots.length} แปลง)
+            🇹🇭 ภาพรวมทั้งหมด ({plotsWithCoords.length}/{plots.length} แปลง)
           </button>
-          <button
-            onClick={() => handleZoomToRegion('nakhonsawan')}
-            className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
-              selectedProvince === 'นครสวรรค์'
-                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 font-semibold'
-                : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-            }`}
-          >
-            📍 นครสวรรค์ (6 แปลง)
-          </button>
-          <button
-            onClick={() => handleZoomToRegion('bangkok')}
-            className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
-              selectedProvince === 'กรุงเทพฯ'
-                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 font-semibold'
-                : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-            }`}
-          >
-            📍 กรุงเทพฯ (3 แปลง)
-          </button>
-          <button
-            onClick={() => handleZoomToRegion('phetchabun')}
-            className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
-              selectedProvince === 'เพชรบูรณ์'
-                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 font-semibold'
-                : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-            }`}
-          >
-            📍 เพชรบูรณ์ (1 แปลง)
-          </button>
+          {provinceSummary.map((item) => (
+            <button
+              key={item.province}
+              onClick={() => handleZoomToProvince(item.province)}
+              className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                selectedProvince === item.province
+                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 font-semibold'
+                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+              }`}
+            >
+              📍 {item.province} ({item.pinnedCount === item.totalCount ? `${item.totalCount} แปลง` : `${item.pinnedCount}/${item.totalCount} ปักหมุด`})
+            </button>
+          ))}
         </div>
 
         {/* Status Filter */}
@@ -743,11 +1023,55 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
           <div
             className={
               isFullscreen
-                ? "fixed inset-0 z-40 bg-slate-950 w-screen h-screen flex flex-col overflow-hidden"
-                : "lg:col-span-8 xl:col-span-9 rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 relative shadow-2xl h-[620px]"
+                ? `fixed inset-0 z-40 bg-slate-950 w-screen h-screen flex flex-col overflow-hidden ${pinningPlot ? 'cursor-crosshair' : ''}`
+                : `lg:col-span-8 xl:col-span-9 rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 relative shadow-2xl h-[620px] ${pinningPlot ? 'cursor-crosshair' : ''}`
             }
           >
             <div ref={mapContainerRef} className="w-full h-full z-10" />
+
+            {/* Interactive Satellite Click-to-Pin Floating Action Bar */}
+            {pinningPlot && (
+              <div
+                className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[35] w-[92%] max-w-xl bg-slate-900/95 backdrop-blur-md border-2 border-amber-400/70 rounded-2xl p-3.5 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Crosshair className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      โหมดปักหมุดพิกัดดาวเทียม: #{pinningPlot.orderNumber} {pinningPlot.title}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5 font-mono">
+                    {pinDraftCoords
+                      ? `ตำแหน่งที่เลือก: ${pinDraftCoords.lat.toFixed(6)}° N, ${pinDraftCoords.lng.toFixed(6)}° E (ลากหมุดเพื่อปรับละเอียด)`
+                      : 'คลิกบนแผนที่ดาวเทียมตรงตำแหน่งแปลงที่ดินเพื่อวางหมุด'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {pinDraftCoords && (
+                    <button
+                      type="button"
+                      onClick={handleConfirmPinCoordinates}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>บันทึกพิกัดนี้</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinningPlot(null);
+                      setPinDraftCoords(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium cursor-pointer border border-slate-700"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* ========================================================= */}
             {/* FILTER SIDEBAR: DOCKED DIRECTLY ON THE MAP INTERFACE       */}
@@ -1083,8 +1407,8 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
               </button>
             )}
 
-            {/* Zero plots overlay message */}
-            {filteredPlots.length === 0 && (
+            {/* Zero plots overlay message (only when not currently pinning a new plot) */}
+            {filteredPlots.length === 0 && !pinningPlot && (
               <div 
                 className="absolute inset-0 z-15 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-4 pointer-events-auto"
                 onClick={(e) => e.stopPropagation()}
@@ -1135,13 +1459,13 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                   {selectedStatuses.size}/4
                 </span>
               </button>
-              {/* Region Quick Jump in Fullscreen Mode */}
+              {/* Dynamic Region Quick Jump in Fullscreen Mode */}
               {isFullscreen && (
-                <div className="hidden lg:flex items-center gap-1 p-1 bg-slate-900/95 backdrop-blur-md rounded-xl border border-slate-700/80 shadow-2xl text-xs">
+                <div className="hidden lg:flex items-center gap-1 p-1 bg-slate-900/95 backdrop-blur-md rounded-xl border border-slate-700/80 shadow-2xl text-xs max-w-md overflow-x-auto">
                   <button
                     type="button"
-                    onClick={() => handleZoomToRegion('all')}
-                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs ${
+                    onClick={() => handleZoomToProvince('all')}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs whitespace-nowrap ${
                       selectedProvince === 'all'
                         ? 'bg-emerald-600 text-white font-semibold shadow-sm'
                         : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -1149,39 +1473,20 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                   >
                     🇹🇭 ภาพรวม
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleZoomToRegion('nakhonsawan')}
-                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs ${
-                      selectedProvince === 'นครสวรรค์'
-                        ? 'bg-emerald-600 text-white font-semibold shadow-sm'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    📍 นครสวรรค์
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleZoomToRegion('bangkok')}
-                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs ${
-                      selectedProvince === 'กรุงเทพฯ'
-                        ? 'bg-emerald-600 text-white font-semibold shadow-sm'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    📍 กรุงเทพฯ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleZoomToRegion('phetchabun')}
-                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs ${
-                      selectedProvince === 'เพชรบูรณ์'
-                        ? 'bg-emerald-600 text-white font-semibold shadow-sm'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    📍 เพชรบูรณ์
-                  </button>
+                  {provinceSummary.slice(0, 4).map((item) => (
+                    <button
+                      key={item.province}
+                      type="button"
+                      onClick={() => handleZoomToProvince(item.province)}
+                      className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs whitespace-nowrap ${
+                        selectedProvince === item.province
+                          ? 'bg-emerald-600 text-white font-semibold shadow-sm'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      📍 {item.province} ({item.pinnedCount})
+                    </button>
+                  ))}
                 </div>
               )}
 
@@ -1383,24 +1688,38 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                             {plot.title}
                           </div>
 
-                          <div className="text-[11px] text-slate-400 flex items-center justify-between">
-                            <span>{plot.subdistrict}, {plot.province}</span>
-                            <span className="font-mono text-amber-400">{plot.totalSqWah} ตร.ว.</span>
+                          <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                            <span className="truncate">{plot.subdistrict}, {plot.province}</span>
+                            <span className="font-mono text-amber-400 shrink-0">{formatAreaOrCondo(plot)}</span>
                           </div>
 
-                          <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                          <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-800/80 text-[11px] gap-1.5">
                             <span className="font-mono font-semibold text-white">
                               {formatCurrency(plot.totalCost)}
                             </span>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectPlot(plot);
-                              }}
-                              className="text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-0.5 cursor-pointer"
-                            >
-                              ดูข้อมูล <Eye className="w-3 h-3" />
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  startInteractivePinning(plot);
+                                }}
+                                className="text-amber-300 hover:text-amber-200 font-medium cursor-pointer"
+                                title="ย้ายหมุดพิกัดดาวเทียม"
+                              >
+                                ปักหมุด
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectPlot(plot);
+                                }}
+                                className="text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-0.5 cursor-pointer"
+                              >
+                                ดูข้อมูล <Eye className="w-3 h-3" />
+                              </button>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1474,24 +1793,49 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                         {plot.title}
                       </div>
 
-                      <div className="text-[11px] text-slate-400 flex items-center justify-between">
-                        <span>{plot.subdistrict}, {plot.province}</span>
-                        <span className="font-mono text-amber-400">{plot.totalSqWah} ตร.ว.</span>
+                      <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                        <span className="truncate">{plot.subdistrict}, {plot.province}</span>
+                        <span className="font-mono text-amber-400 shrink-0">{formatAreaOrCondo(plot)}</span>
                       </div>
 
-                      <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                      <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-800/80 text-[11px] gap-1.5">
                         <span className="font-mono font-semibold text-white">
                           {formatCurrency(plot.totalCost)}
                         </span>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectPlot(plot);
-                          }}
-                          className="text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-0.5 cursor-pointer"
-                        >
-                          ดูข้อมูล <Eye className="w-3 h-3" />
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startInteractivePinning(plot);
+                            }}
+                            className="text-amber-300 hover:text-amber-200 font-medium cursor-pointer"
+                            title="ปักหมุด / ย้ายพิกัดดาวเทียม"
+                          >
+                            ปักหมุด
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditPlot(plot);
+                            }}
+                            className="text-blue-400 hover:text-blue-300 font-medium cursor-pointer"
+                            title="แก้ไขข้อมูลแปลง"
+                          >
+                            แก้ไข
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectPlot(plot);
+                            }}
+                            className="text-emerald-400 hover:text-emerald-300 font-medium flex items-center gap-0.5 cursor-pointer"
+                          >
+                            ดูข้อมูล <Eye className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1558,9 +1902,11 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
                     <div className="grid grid-cols-2 gap-2 mt-3 p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px]">
                       <div>
-                        <span className="text-slate-500 block">เนื้อที่:</span>
+                        <span className="text-slate-500 block">
+                          {isCondoOrJuristicPlot(plot) ? 'พื้นที่ใช้สอย:' : 'เนื้อที่:'}
+                        </span>
                         <span className="font-semibold text-slate-200">
-                          {formatThaiArea(plot.rai, plot.ngan, plot.sqWah)}
+                          {formatAreaOrCondo(plot)}
                         </span>
                       </div>
                       <div>

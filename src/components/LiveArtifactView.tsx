@@ -15,8 +15,9 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { LandPlot, KPIStats, PortfolioSettings } from '../types/land';
-import { formatCurrency, formatThaiArea } from '../services/storage';
+import { formatCurrency } from '../services/storage';
 import { triggerPrint } from '../utils/print';
+import { formatAreaOrCondo } from '../utils/condo';
 import {
   buildGoogleSheetUrl,
   copyTextSafely,
@@ -51,7 +52,7 @@ export const LiveArtifactView: React.FC<LiveArtifactViewProps> = ({
 • ยอดขายที่ได้รับจริงแล้ว: ${formatCurrency(kpis.totalRealizedSales)} (สุทธิ ${formatCurrency(kpis.totalNetReceived)})
 -----------------------------------------
 สรุปแปลงสำคัญ:
-${plots.slice(0, 5).map((p) => `- แปลง #${p.orderNumber} ${p.title} (${p.province}) เนื้อที่ ${p.totalSqWah} ตร.ว. ต้นทุน ${formatCurrency(p.totalCost)}`).join('\n')}
+${plots.slice(0, 5).map((p) => `- แปลง #${p.orderNumber} ${p.title} (${p.province}) พื้นที่ ${formatAreaOrCondo(p)} ต้นทุน ${formatCurrency(p.totalCost)}`).join('\n')}
 ${primarySystemUrl ? `\n🌐 ลิงก์เข้าใช้งานระบบ: ${primarySystemUrl}` : ''}${googleSheetUrl ? `\n📊 Google Sheets: ${googleSheetUrl}` : ''}`;
     const ok = await copyTextSafely(textSummary);
     if (ok) {
@@ -212,7 +213,7 @@ ${primarySystemUrl ? `\n🌐 ลิงก์เข้าใช้งานระ
                     <td className="py-2 px-3 text-slate-300 print:text-slate-700">{p.province}</td>
                     <td className="py-2 px-3 font-mono text-slate-300 print:text-slate-700">{p.primaryDeedNumber || '-'}</td>
                     <td className="py-2 px-3 text-right font-mono text-slate-200 print:text-slate-800">
-                      {formatThaiArea(p.rai, p.ngan, p.sqWah)}
+                      {formatAreaOrCondo(p)}
                     </td>
                     <td className="py-2 px-3 text-right font-mono font-medium text-white print:text-slate-900">
                       {formatCurrency(p.totalCost)}

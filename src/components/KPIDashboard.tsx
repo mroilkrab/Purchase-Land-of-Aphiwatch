@@ -40,9 +40,9 @@ interface KPIDashboardProps {
   plots: LandPlot[];
   kpis: KPIStats;
   settings: PortfolioSettings;
-  onNavigateToSimulator: () => void;
+  onNavigateToSimulator: (plotId?: string) => void;
   onNavigateToTable: () => void;
-  onNavigateToMap?: () => void;
+  onNavigateToMap?: (plotId?: string) => void;
   onNavigateToReports?: () => void;
   onSelectPlot: (plot: LandPlot) => void;
   onFilterTable?: (query: string) => void;
@@ -405,7 +405,7 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
         <div className="flex flex-wrap items-center gap-3 relative z-10">
           {onNavigateToMap && (
             <button
-              onClick={onNavigateToMap}
+              onClick={() => onNavigateToMap()}
               className="px-4 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer"
             >
               <MapPin className="w-4 h-4 text-emerald-400" />
@@ -422,7 +422,7 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
             </button>
           )}
           <button
-            onClick={onNavigateToSimulator}
+            onClick={() => onNavigateToSimulator()}
             className="px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer"
           >
             <BadgePercent className="w-4 h-4" />
@@ -1059,6 +1059,17 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
                         </span>
 
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {onNavigateToMap && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigateToMap(plot.id)}
+                              className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
+                              title="ดูพิกัดดาวเทียมของแปลงนี้"
+                            >
+                              <MapPin className="w-3 h-3" />
+                              พิกัด
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onSelectPlot(plot)}
@@ -1068,9 +1079,9 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={onNavigateToSimulator}
+                            onClick={() => onNavigateToSimulator(plot.id)}
                             className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                            title="ไปคำนวณและจำลองปรับราคาขาย"
+                            title="ไปคำนวณและจำลองปรับราคาขายแปลงนี้"
                           >
                             <Calculator className="w-3 h-3" />
                             ปรับราคา KPI

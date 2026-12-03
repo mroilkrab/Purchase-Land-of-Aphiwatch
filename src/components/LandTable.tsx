@@ -39,7 +39,8 @@ import {
   Loader2,
   Check,
   Key,
-  Building2
+  Building2,
+  Satellite
 } from 'lucide-react';
 
 import { LandPlot, LandStatus, PortfolioSettings } from '../types/land';
@@ -54,6 +55,7 @@ interface LandTableProps {
   initialSearchTerm?: string;
   initialStatusFilter?: string;
   onSelectPlot: (plot: LandPlot) => void;
+  onOpenOnMap?: (plot: LandPlot) => void;
   onEditPlot: (plot: LandPlot) => void;
   onDeletePlot: (plotId: string) => void;
   onDuplicatePlot: (plot: LandPlot) => void;
@@ -83,6 +85,7 @@ export const LandTable: React.FC<LandTableProps> = ({
   initialSearchTerm,
   initialStatusFilter,
   onSelectPlot,
+  onOpenOnMap,
   onEditPlot,
   onDeletePlot,
   onDuplicatePlot,
@@ -1232,23 +1235,35 @@ export const LandTable: React.FC<LandTableProps> = ({
                     </div>
 
                     {/* Location & Map button */}
-                    <div className="flex items-center justify-between text-xs p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                    <div className="flex items-center justify-between gap-2 text-xs p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
                       <div className="flex items-center gap-1.5 text-slate-300 min-w-0 truncate">
                         <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                         <span className="truncate">{plot.subdistrict}, {plot.district}, {plot.province}</span>
                       </div>
-                      {plot.mapsUrl && (
-                        <a
-                          href={plot.mapsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="px-2 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 text-[11px] font-semibold border border-blue-500/30 flex items-center gap-1 transition-colors shrink-0"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>Google Maps</span>
-                        </a>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        {onOpenOnMap && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenOnMap(plot)}
+                            className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold border border-emerald-500/30 flex items-center gap-1 transition-colors cursor-pointer"
+                            title={plot.latitude && plot.longitude ? 'เปิดดูบนแผนที่ดาวเทียมระบบ' : 'ปักหมุดพิกัดบนแผนที่ดาวเทียม'}
+                          >
+                            <Satellite className="w-3 h-3" />
+                            <span>{plot.latitude && plot.longitude ? 'ดาวเทียม' : 'ปักหมุด'}</span>
+                          </button>
+                        )}
+                        {plot.mapsUrl && (
+                          <a
+                            href={plot.mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 text-[11px] font-semibold border border-blue-500/30 flex items-center gap-1 transition-colors"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Maps</span>
+                          </a>
+                        )}
+                      </div>
                     </div>
 
                     {/* Land Area Spec */}
@@ -1724,6 +1739,23 @@ export const LandTable: React.FC<LandTableProps> = ({
                               >
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
+                              {onOpenOnMap && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenOnMap(plot);
+                                  }}
+                                  title={plot.latitude && plot.longitude ? 'เปิดตำแหน่งบนแผนที่ดาวเทียม' : 'ปักหมุดพิกัดบนแผนที่ดาวเทียม'}
+                                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                    plot.latitude && plot.longitude
+                                      ? 'text-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/15'
+                                      : 'text-amber-400 hover:text-amber-300 hover:bg-amber-500/15'
+                                  }`}
+                                >
+                                  <Satellite className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => handlePrintSinglePlot(plot, e)}

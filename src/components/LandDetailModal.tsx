@@ -182,6 +182,7 @@ interface LandDetailModalProps {
   onClose: () => void;
   onEdit: (plot: LandPlot) => void;
   onSimulate: (plot: LandPlot) => void;
+  onOpenOnMap?: (plot: LandPlot) => void;
   onDelete?: (plot: LandPlot) => void;
   onUpdatePlot?: (plot: LandPlot) => void;
   settings?: PortfolioSettings;
@@ -543,6 +544,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
   onClose,
   onEdit,
   onSimulate,
+  onOpenOnMap,
   onDelete,
   onUpdatePlot,
   settings,
@@ -1711,17 +1713,29 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                   ) : (
                     <span className="text-xs text-slate-500">ไม่ได้ระบุพิกัดแผนที่</span>
                   )}
-                  {plot.mapsUrl && (
-                    <a
-                      href={plot.mapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300 font-medium"
-                    >
-                      <MapPin className="w-3.5 h-3.5 text-rose-400" />
-                      เปิดตำแหน่งใน Google Maps <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    {onOpenOnMap && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenOnMap(plot)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        <Satellite className="w-3.5 h-3.5" />
+                        <span>{plot.latitude && plot.longitude ? 'เปิดบนแผนที่ดาวเทียมระบบ' : 'ปักหมุดบนแผนที่ดาวเทียม'}</span>
+                      </button>
+                    )}
+                    {plot.mapsUrl && (
+                      <a
+                        href={plot.mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300 font-medium"
+                      >
+                        <MapPin className="w-3.5 h-3.5 text-rose-400" />
+                        Google Maps <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -2820,28 +2834,39 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                   </p>
                 </div>
 
-                {/* Satellite / Street Switcher */}
-                <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800">
-                  <button
-                    onClick={() => setMapTileType('satellite')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                      mapTileType === 'satellite'
-                        ? 'bg-cyan-500 text-slate-950 font-bold'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Satellite className="w-3.5 h-3.5" /> ดาวเทียม
-                  </button>
-                  <button
-                    onClick={() => setMapTileType('street')}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                      mapTileType === 'street'
-                        ? 'bg-cyan-500 text-slate-950 font-bold'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <MapIcon className="w-3.5 h-3.5" /> แผนที่ถนน
-                  </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onOpenOnMap && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenOnMap(plot)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Satellite className="w-3.5 h-3.5" /> ดูในแผนที่ดาวเทียมรวม
+                    </button>
+                  )}
+                  {/* Satellite / Street Switcher */}
+                  <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800">
+                    <button
+                      onClick={() => setMapTileType('satellite')}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                        mapTileType === 'satellite'
+                          ? 'bg-cyan-500 text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Satellite className="w-3.5 h-3.5" /> ดาวเทียม
+                    </button>
+                    <button
+                      onClick={() => setMapTileType('street')}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                        mapTileType === 'street'
+                          ? 'bg-cyan-500 text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <MapIcon className="w-3.5 h-3.5" /> แผนที่ถนน
+                    </button>
+                  </div>
                 </div>
               </div>
 

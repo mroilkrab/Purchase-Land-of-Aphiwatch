@@ -11,6 +11,7 @@ import {
   loadPlotsFromIndexedDB,
   loadSettingsFromIndexedDB
 } from './services/storage';
+import { subscribeRealtimeSync } from './utils/realtimeSync';
 import { 
   initAuth, 
   googleSignIn, 
@@ -59,6 +60,13 @@ export default function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<'storage' | 'links' | 'csv' | 'general' | 'hybrid' | 'permissions'>('storage');
   const [settingsTabNonce, setSettingsTabNonce] = useState(0);
 
+  // Real-time cross-page navigation & focus state
+  const [focusedMapPlotId, setFocusedMapPlotId] = useState<string | null>(null);
+  const [mapFocusNonce, setMapFocusNonce] = useState(0);
+  const [simulatorPlotId, setSimulatorPlotId] = useState<string | null>(null);
+  const [simulatorFocusNonce, setSimulatorFocusNonce] = useState(0);
+  const [lastSavedMapPlot, setLastSavedMapPlot] = useState<LandPlot | null>(null);
+
   // Auth state
   const [user, setUser] = useState<User | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -84,6 +92,45 @@ export default function App() {
       isMounted = false;
     };
   }, []);
+
+  // Real-time synchronization across browser tabs / windows & storage mutations
+  useEffect(() => {
+    const unsubscribe = subscribeRealtimeSync((scope) => {
+      if (scope === 'plots' || scope === 'all') {
+        loadPlotsFromIndexedDB()
+          .then((dbPlots) => {
+            if (dbPlots && dbPlots.length > 0) {
+              setPlots(dbPlots);
+            } else {
+              setPlots(loadPlotsFromStorage());
+            }
+          })
+          .catch(() => {
+            setPlots(loadPlotsFromStorage());
+          });
+      }
+      if (scope === 'settings' || scope === 'all') {
+        loadSettingsFromIndexedDB()
+          .then((dbSettings) => {
+            if (dbSettings) {
+              setSettings((prev) => ({ ...prev, ...dbSettings }));
+            } else {
+              setSettings(loadSettingsFromStorage());
+            }
+          })
+          .catch(() => {
+            setSettings(loadSettingsFromStorage());
+          });
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Keep open detail/edit modals synced in real time when plots update
+  useEffect(() => {
+    setSelectedPlotForDetail((prev) => (prev ? plots.find((p) => p.id === prev.id) || null : null));
+    setEditingPlot((prev) => (prev ? plots.find((p) => p.id === prev.id) || prev : null));
+  }, [plots]);
 
   // Theme synchronization
   useEffect(() => {
@@ -121,9 +168,28 @@ export default function App() {
     sheetUrl: settings.googleSheetId ? `https://docs.google.com/spreadsheets/d/${settings.googleSheetId}` : undefined,
   });
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, savedPlotForMap?: LandPlot | null) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    setLastSavedMapPlot(savedPlotForMap || null);
+    setTimeout(() => {
+      setToastMessage(null);
+      setLastSavedMapPlot(null);
+    }, 4500);
+  };
+
+  const handleOpenPlotOnSatelliteMap = (plot: LandPlot) => {
+    setSelectedPlotForDetail(null);
+    setFocusedMapPlotId(plot.id);
+    setMapFocusNonce((n) => n + 1);
+    setActiveTab('map');
+  };
+
+  const handleOpenSimulatorForPlot = (plotId?: string) => {
+    if (plotId) {
+      setSimulatorPlotId(plotId);
+      setSimulatorFocusNonce((n) => n + 1);
+    }
+    setActiveTab('simulator');
   };
 
   // Sync HTML font scale attribute and style whenever settings.fontSize changes
@@ -371,10 +437,14 @@ export default function App() {
 
     if (exists) {
       updatedList = plots.map((p) => (p.id === savedPlot.id ? savedPlot : p));
-      showToast(`บันทึกการแก้ไขแปลง #${savedPlot.orderNumber} เรียบร้อยแล้ว`);
+      setFocusedMapPlotId(savedPlot.id);
+      setMapFocusNonce((n) => n + 1);
+      showToast(`บันทึกการแก้ไขแปลง #${savedPlot.orderNumber} และซิงค์ข้อมูลทุกหน้าแล้ว`, savedPlot);
     } else {
       updatedList = [...plots, savedPlot];
-      showToast(`เพิ่มแปลงใหม่ #${savedPlot.orderNumber} สำเร็จ`);
+      setFocusedMapPlotId(savedPlot.id);
+      setMapFocusNonce((n) => n + 1);
+      showToast(`เพิ่มแปลงใหม่ #${savedPlot.orderNumber} พร้อมอัปเดตเข้าแผนที่ดาวเทียมแล้ว`, savedPlot);
     }
 
     setPlots(updatedList);
@@ -518,9 +588,15 @@ export default function App() {
             plots={plots}
             kpis={kpis}
             settings={settings}
-            onNavigateToSimulator={() => setActiveTab('simulator')}
+            onNavigateToSimulator={(plotId) => handleOpenSimulatorForPlot(plotId)}
             onNavigateToTable={() => setActiveTab('table')}
-            onNavigateToMap={() => setActiveTab('map')}
+            onNavigateToMap={(plotId) => {
+              if (plotId) {
+                setFocusedMapPlotId(plotId);
+                setMapFocusNonce((n) => n + 1);
+              }
+              setActiveTab('map');
+            }}
             onNavigateToReports={() => setActiveTab('reports')}
             onSelectPlot={(plot) => setSelectedPlotForDetail(plot)}
             onFilterTable={(query) => {
@@ -541,6 +617,7 @@ export default function App() {
             initialSearchTerm={tableSearchQuery}
             initialStatusFilter={tableStatusFilter}
             onSelectPlot={(plot) => setSelectedPlotForDetail(plot)}
+            onOpenOnMap={handleOpenPlotOnSatelliteMap}
             onEditPlot={(plot) => {
               if (!hasPermission(currentUserRole, 'canEdit')) {
                 showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ดูและพิมพ์รายงานได้เท่านั้น');
@@ -579,9 +656,24 @@ export default function App() {
             plots={plots}
             onSelectPlot={(plot) => setSelectedPlotForDetail(plot)}
             onEditPlot={(plot) => {
+              if (!hasPermission(currentUserRole, 'canEdit')) {
+                showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ดูและพิมพ์รายงานได้เท่านั้น');
+                return;
+              }
               setEditingPlot(plot);
               setIsFormOpen(true);
             }}
+            onUpdatePlot={handleSavePlot}
+            onAddNewPlot={() => {
+              if (!hasPermission(currentUserRole, 'canCreate')) {
+                showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ไม่สามารถเพิ่มแปลงที่ดินได้');
+                return;
+              }
+              setEditingPlot(null);
+              setIsFormOpen(true);
+            }}
+            focusedPlotId={focusedMapPlotId}
+            focusNonce={mapFocusNonce}
           />
         )}
 
@@ -590,6 +682,7 @@ export default function App() {
             plots={plots}
             settings={settings}
             onSelectPlot={(plot) => setSelectedPlotForDetail(plot)}
+            onOpenOnMap={handleOpenPlotOnSatelliteMap}
           />
         )}
 
@@ -598,6 +691,9 @@ export default function App() {
             plots={plots}
             settings={settings}
             onUpdatePlot={handleSavePlot}
+            initialPlotId={simulatorPlotId}
+            focusNonce={simulatorFocusNonce}
+            onOpenOnMap={handleOpenPlotOnSatelliteMap}
           />
         )}
 
@@ -675,8 +771,9 @@ export default function App() {
             }}
             onSimulate={(plot) => {
               setSelectedPlotForDetail(null);
-              setActiveTab('simulator');
+              handleOpenSimulatorForPlot(plot.id);
             }}
+            onOpenOnMap={handleOpenPlotOnSatelliteMap}
             onUpdatePlot={handleSavePlot}
             settings={settings}
             user={user}
@@ -717,9 +814,18 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 left-6 sm:left-auto sm:right-24 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium shadow-2xl shadow-emerald-600/40 animate-fade-in border border-emerald-400/30">
+        <div className="fixed bottom-6 left-6 sm:left-auto sm:right-24 z-50 flex flex-wrap items-center gap-2.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium shadow-2xl shadow-emerald-600/40 animate-fade-in border border-emerald-400/30">
           <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
           <span>{toastMessage}</span>
+          {lastSavedMapPlot && activeTab !== 'map' && (
+            <button
+              type="button"
+              onClick={() => handleOpenPlotOnSatelliteMap(lastSavedMapPlot)}
+              className="px-2.5 py-1 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-emerald-300 text-xs font-bold border border-emerald-300/30 cursor-pointer transition-colors"
+            >
+              ดูบนแผนที่ดาวเทียม
+            </button>
+          )}
         </div>
       )}
     </div>

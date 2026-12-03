@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import L from 'leaflet';
 import { 
   X, 
   Save, 
@@ -28,7 +29,13 @@ import {
   Users,
   Car,
   Key,
-  FileCheck
+  FileCheck,
+  Satellite,
+  Map as MapIcon,
+  Crosshair,
+  Navigation,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { LandPlot, SubParcel, LandPlotImage, LandStatus, LandTaxUsageType, CondoInfo, CondoOwnershipQuota, DebtFreeCertStatus } from '../types/land';
 import { formatThaiArea, formatCurrency } from '../services/storage';
@@ -37,6 +44,7 @@ import { calculateLandTax, inferDefaultTaxUsage, TAX_USAGE_CONFIGS } from '../se
 import { SnapDeedCameraModal } from './SnapDeedCameraModal';
 import { triggerPrint } from '../utils/print';
 import { isCondoType, isCondoOrJuristicPlot, calculateAnnualCommonFee, getDebtFreeCertMeta, getOwnershipQuotaLabel, formatAreaOrCondo } from '../utils/condo';
+import { parseCoordinatesFromInput, buildGoogleMapsUrl, getProvinceDefaultCoords } from '../utils/realtimeSync';
 
 interface LandFormModalProps {
   isOpen: boolean;
@@ -187,10 +195,225 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const formBodyRef = useRef<HTMLDivElement>(null);
 
+  // Inline Satellite Map Pin-Picker State & Refs
+  const [showSatellitePicker, setShowSatellitePicker] = useState<boolean>(() => !initialData);
+  const [pickerTileType, setPickerTileType] = useState<'satellite' | 'street'>('satellite');
+  const [gpsLoading, setGpsLoading] = useState<boolean>(false);
+  const pickerMapRef = useRef<HTMLDivElement | null>(null);
+  const pickerInstanceRef = useRef<L.Map | null>(null);
+  const pickerMarkerRef = useRef<L.Marker | null>(null);
+  const pickerTileRef = useRef<L.TileLayer | null>(null);
+  const pickerLabelRef = useRef<L.TileLayer | null>(null);
+
   useEffect(() => {
     setFormData(getInitialFormData(initialData, nextOrderNumber));
     setFormError(null);
+    setShowSatellitePicker(!initialData || !(initialData?.latitude && initialData?.longitude));
   }, [initialData, nextOrderNumber, isOpen]);
+
+  const applyPickedCoordinates = (lat: number, lng: number) => {
+    const fixedLat = Number(lat.toFixed(6));
+    const fixedLng = Number(lng.toFixed(6));
+    setFormData((prev) => {
+      const currentUrl = (prev.mapsUrl || '').trim();
+      const shouldUpdateUrl =
+        !currentUrl ||
+        currentUrl.startsWith('https://www.google.com/maps?q=') ||
+        !!parseCoordinatesFromInput(currentUrl);
+      return {
+        ...prev,
+        latitude: fixedLat,
+        longitude: fixedLng,
+        mapsUrl: shouldUpdateUrl ? buildGoogleMapsUrl(fixedLat, fixedLng) : prev.mapsUrl,
+      };
+    });
+  };
+
+  // Initialize / tear down interactive Satellite Map Pin-Picker inside Form
+  useEffect(() => {
+    if (!isOpen || !showSatellitePicker || !pickerMapRef.current) return;
+
+    if (pickerInstanceRef.current) {
+      pickerInstanceRef.current.remove();
+      pickerInstanceRef.current = null;
+      pickerMarkerRef.current = null;
+      pickerTileRef.current = null;
+      pickerLabelRef.current = null;
+    }
+
+    const hasCoords =
+      typeof formData.latitude === 'number' &&
+      typeof formData.longitude === 'number' &&
+      !isNaN(formData.latitude) &&
+      !isNaN(formData.longitude);
+
+    const [defLat, defLng] = getProvinceDefaultCoords(formData.province);
+    const centerLat = hasCoords ? Number(formData.latitude) : defLat;
+    const centerLng = hasCoords ? Number(formData.longitude) : defLng;
+
+    const map = L.map(pickerMapRef.current, {
+      center: [centerLat, centerLng],
+      zoom: hasCoords ? 16 : 11,
+      zoomControl: true,
+      attributionControl: false,
+    });
+    pickerInstanceRef.current = map;
+
+    const baseUrl =
+      pickerTileType === 'satellite'
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+        : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+    pickerTileRef.current = L.tileLayer(baseUrl, { maxZoom: 19 }).addTo(map);
+
+    if (pickerTileType === 'satellite') {
+      pickerLabelRef.current = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 19, opacity: 0.9 }
+      ).addTo(map);
+    }
+
+    const createPinIcon = () =>
+      L.divIcon({
+        className: 'custom-plot-marker',
+        html: `
+          <div class="flex flex-col items-center">
+            <div class="px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-bold font-mono text-[11px] shadow-xl border-2 border-white whitespace-nowrap">
+              #${formData.orderNumber || nextOrderNumber} ปักหมุด
+            </div>
+            <div class="w-2.5 h-2.5 bg-emerald-500 -mt-1 rotate-45 border border-white"></div>
+          </div>
+        `,
+        iconSize: [72, 36],
+        iconAnchor: [36, 30],
+      });
+
+    if (hasCoords) {
+      const marker = L.marker([centerLat, centerLng], {
+        icon: createPinIcon(),
+        draggable: true,
+      }).addTo(map);
+      marker.on('dragend', (ev) => {
+        const pos = ev.target.getLatLng();
+        applyPickedCoordinates(pos.lat, pos.lng);
+      });
+      pickerMarkerRef.current = marker;
+    }
+
+    map.on('click', (ev) => {
+      const { lat, lng } = ev.latlng;
+      if (pickerMarkerRef.current) {
+        pickerMarkerRef.current.setLatLng([lat, lng]);
+      } else {
+        const marker = L.marker([lat, lng], {
+          icon: createPinIcon(),
+          draggable: true,
+        }).addTo(map);
+        marker.on('dragend', (dragEv) => {
+          const pos = dragEv.target.getLatLng();
+          applyPickedCoordinates(pos.lat, pos.lng);
+        });
+        pickerMarkerRef.current = marker;
+      }
+      applyPickedCoordinates(lat, lng);
+    });
+
+    const t = setTimeout(() => {
+      map.invalidateSize();
+    }, 200);
+
+    return () => {
+      clearTimeout(t);
+      if (pickerInstanceRef.current) {
+        pickerInstanceRef.current.remove();
+        pickerInstanceRef.current = null;
+        pickerMarkerRef.current = null;
+        pickerTileRef.current = null;
+        pickerLabelRef.current = null;
+      }
+    };
+  }, [isOpen, showSatellitePicker, pickerTileType]);
+
+  // Synchronize picker marker when coordinates change via text input / Google Maps link
+  useEffect(() => {
+    const map = pickerInstanceRef.current;
+    if (!isOpen || !showSatellitePicker || !map) return;
+
+    const hasCoords =
+      typeof formData.latitude === 'number' &&
+      typeof formData.longitude === 'number' &&
+      !isNaN(formData.latitude) &&
+      !isNaN(formData.longitude);
+
+    if (!hasCoords) {
+      if (pickerMarkerRef.current) {
+        map.removeLayer(pickerMarkerRef.current);
+        pickerMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const lat = Number(formData.latitude);
+    const lng = Number(formData.longitude);
+
+    if (pickerMarkerRef.current) {
+      const cur = pickerMarkerRef.current.getLatLng();
+      if (Math.abs(cur.lat - lat) > 0.00001 || Math.abs(cur.lng - lng) > 0.00001) {
+        pickerMarkerRef.current.setLatLng([lat, lng]);
+        map.panTo([lat, lng]);
+      }
+    } else {
+      const markerIcon = L.divIcon({
+        className: 'custom-plot-marker',
+        html: `
+          <div class="flex flex-col items-center">
+            <div class="px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-bold font-mono text-[11px] shadow-xl border-2 border-white whitespace-nowrap">
+              #${formData.orderNumber || nextOrderNumber} ปักหมุด
+            </div>
+            <div class="w-2.5 h-2.5 bg-emerald-500 -mt-1 rotate-45 border border-white"></div>
+          </div>
+        `,
+        iconSize: [72, 36],
+        iconAnchor: [36, 30],
+      });
+      const marker = L.marker([lat, lng], { icon: markerIcon, draggable: true }).addTo(map);
+      marker.on('dragend', (dragEv) => {
+        const pos = dragEv.target.getLatLng();
+        applyPickedCoordinates(pos.lat, pos.lng);
+      });
+      pickerMarkerRef.current = marker;
+      map.setView([lat, lng], 16);
+    }
+  }, [formData.latitude, formData.longitude, isOpen, showSatellitePicker]);
+
+  const handleJumpPickerToProvince = () => {
+    const [lat, lng] = getProvinceDefaultCoords(formData.province);
+    if (pickerInstanceRef.current) {
+      pickerInstanceRef.current.flyTo([lat, lng], 12, { duration: 0.8 });
+    }
+  };
+
+  const handleUseCurrentGps = () => {
+    if (!navigator.geolocation) {
+      setFormError('เบราว์เซอร์ไม่รองรับการดึงพิกัด GPS อัตโนมัติ');
+      return;
+    }
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsLoading(false);
+        const { latitude: lat, longitude: lng } = pos.coords;
+        applyPickedCoordinates(lat, lng);
+        if (pickerInstanceRef.current) {
+          pickerInstanceRef.current.flyTo([lat, lng], 17, { duration: 0.8 });
+        }
+      },
+      () => {
+        setGpsLoading(false);
+        setFormError('ไม่สามารถเข้าถึงตำแหน่ง GPS ปัจจุบันได้ กรุณาคลิกปักหมุดบนแผนที่ดาวเทียมแทน');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
 
   if (!isOpen) return null;
 
@@ -425,10 +648,22 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
       });
     }
 
+    const hasValidCoords =
+      typeof formData.latitude === 'number' &&
+      typeof formData.longitude === 'number' &&
+      !isNaN(formData.latitude) &&
+      !isNaN(formData.longitude);
+
+    const autoMapsUrl: string =
+      hasValidCoords && !formData.mapsUrl?.trim()
+        ? buildGoogleMapsUrl(Number(formData.latitude), Number(formData.longitude))
+        : (formData.mapsUrl || '');
+
     const finalPlot: LandPlot = {
       ...(formData as LandPlot),
       id: formData.id || `plot-${Date.now()}`,
       orderNumber: Number(formData.orderNumber) || nextOrderNumber,
+      mapsUrl: autoMapsUrl,
       appraisalPrice: appraisal,
       taxUsageType: usageType,
       isIndividualOwner: isIndividual,
@@ -634,22 +869,28 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
               </div>
 
               <div className="sm:col-span-8">
-                <label className="block text-xs text-slate-400 mb-1">ลิงก์ตำแหน่ง Google Maps</label>
+                <label className="block text-xs text-slate-400 mb-1">ลิงก์ตำแหน่ง Google Maps หรือวางพิกัด (เช่น 15.6835, 100.2285)</label>
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="https://maps.app.goo.gl/... หรือ 15.6835, 100.2285"
+                    placeholder="https://maps.google.com/?q=15.6835,100.2285 หรือ 15.6835, 100.2285"
                     value={formData.mapsUrl || ''}
                     onChange={(e) => {
                       const val = e.target.value;
-                      const next: Partial<LandPlot> = { mapsUrl: val };
-                      // Try extracting lat/lng if url contains @lat,lng or q=lat,lng
-                      const match = val.match(/@([0-9.-]+),([0-9.-]+)/) || val.match(/q=([0-9.-]+),([0-9.-]+)/);
-                      if (match) {
-                        next.latitude = parseFloat(match[1]);
-                        next.longitude = parseFloat(match[2]);
+                      const parsed = parseCoordinatesFromInput(val);
+                      if (parsed) {
+                        const fixedLat = Number(parsed.lat.toFixed(6));
+                        const fixedLng = Number(parsed.lng.toFixed(6));
+                        const isPlainCoords = /^-?\d/.test(val.trim());
+                        setFormData({
+                          ...formData,
+                          mapsUrl: isPlainCoords ? buildGoogleMapsUrl(fixedLat, fixedLng) : val,
+                          latitude: fixedLat,
+                          longitude: fixedLng,
+                        });
+                      } else {
+                        setFormData({ ...formData, mapsUrl: val });
                       }
-                      setFormData({ ...formData, ...next });
                     }}
                     className="flex-1 px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 text-xs font-mono"
                   />
@@ -659,6 +900,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 border border-slate-700 flex items-center gap-1"
+                      title="เปิดลิงก์ตำแหน่งใน Google Maps"
                     >
                       <MapPin className="w-3.5 h-3.5" />
                     </a>
@@ -673,7 +915,16 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                   step="any"
                   placeholder="เช่น 15.6835"
                   value={formData.latitude ?? ''}
-                  onChange={(e) => setFormData({ ...formData, latitude: e.target.value === '' ? undefined : parseFloat(e.target.value) })}
+                  onChange={(e) => {
+                    const nextLat = e.target.value === '' ? undefined : parseFloat(e.target.value);
+                    const curLng = formData.longitude;
+                    const nextUrl =
+                      typeof nextLat === 'number' && !isNaN(nextLat) && typeof curLng === 'number' && !isNaN(curLng) &&
+                      (!formData.mapsUrl?.trim() || formData.mapsUrl.startsWith('https://www.google.com/maps?q='))
+                        ? buildGoogleMapsUrl(nextLat, curLng)
+                        : formData.mapsUrl;
+                    setFormData({ ...formData, latitude: nextLat, mapsUrl: nextUrl });
+                  }}
                   className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 font-mono text-xs"
                 />
               </div>
@@ -685,9 +936,97 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                   step="any"
                   placeholder="เช่น 100.2285"
                   value={formData.longitude ?? ''}
-                  onChange={(e) => setFormData({ ...formData, longitude: e.target.value === '' ? undefined : parseFloat(e.target.value) })}
+                  onChange={(e) => {
+                    const nextLng = e.target.value === '' ? undefined : parseFloat(e.target.value);
+                    const curLat = formData.latitude;
+                    const nextUrl =
+                      typeof curLat === 'number' && !isNaN(curLat) && typeof nextLng === 'number' && !isNaN(nextLng) &&
+                      (!formData.mapsUrl?.trim() || formData.mapsUrl.startsWith('https://www.google.com/maps?q='))
+                        ? buildGoogleMapsUrl(curLat, nextLng)
+                        : formData.mapsUrl;
+                    setFormData({ ...formData, longitude: nextLng, mapsUrl: nextUrl });
+                  }}
                   className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 font-mono text-xs"
                 />
+              </div>
+
+              {/* Interactive Inline Satellite Pin Picker */}
+              <div className="sm:col-span-12 rounded-xl bg-slate-950/70 border border-emerald-500/30 overflow-hidden">
+                <div className="px-3.5 py-2.5 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSatellitePicker((v) => !v)}
+                    className="flex items-center gap-2 text-xs font-bold text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                  >
+                    <Satellite className="w-4 h-4 text-emerald-400" />
+                    <span>ปักหมุดพิกัดบนแผนที่ดาวเทียม (อัปเดตเข้าแผนที่พอร์ตอัตโนมัติ)</span>
+                    {typeof formData.latitude === 'number' && typeof formData.longitude === 'number' ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[10px]">
+                        {formData.latitude.toFixed(5)}, {formData.longitude.toFixed(5)}
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px]">
+                        ยังไม่ได้ปักหมุด
+                      </span>
+                    )}
+                    {showSatellitePicker ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+
+                  {showSatellitePicker && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setPickerTileType((t) => (t === 'satellite' ? 'street' : 'satellite'))}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 flex items-center gap-1 cursor-pointer"
+                      >
+                        {pickerTileType === 'satellite' ? <MapIcon className="w-3 h-3" /> : <Satellite className="w-3 h-3" />}
+                        <span>{pickerTileType === 'satellite' ? 'แผนที่ถนน' : 'ภาพดาวเทียม'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleJumpPickerToProvince}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1 cursor-pointer"
+                        title={`เลื่อนแผนที่ไปยังจังหวัด ${formData.province || 'นครสวรรค์'}`}
+                      >
+                        <Navigation className="w-3 h-3 text-emerald-400" />
+                        <span>ไปที่ {formData.province || 'นครสวรรค์'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleUseCurrentGps}
+                        disabled={gpsLoading}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        {gpsLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Crosshair className="w-3 h-3" />}
+                        <span>GPS ปัจจุบัน</span>
+                      </button>
+                      {(formData.latitude !== undefined || formData.longitude !== undefined) && (
+                        <button
+                          type="button"
+                          onClick={() => setFormData({ ...formData, latitude: undefined, longitude: undefined })}
+                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/50 text-slate-400 hover:text-rose-300 border border-slate-700 cursor-pointer"
+                          title="ล้างพิกัดหมุด"
+                        >
+                          ล้างหมุด
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {showSatellitePicker && (
+                  <div className="relative">
+                    <div ref={pickerMapRef} className="w-full h-56 sm:h-64 z-10 cursor-crosshair" />
+                    <div className="px-3 py-1.5 bg-slate-900/95 border-t border-slate-800 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                      <span>คลิกตำแหน่งบนภาพดาวเทียมหรือลากหมุดสีเขียว เพื่อกำหนดพิกัดจริงของแปลง</span>
+                      <span className="font-mono text-emerald-400">
+                        {typeof formData.latitude === 'number' && typeof formData.longitude === 'number'
+                          ? `${formData.latitude.toFixed(6)}° N, ${formData.longitude.toFixed(6)}° E`
+                          : 'คลิกบนแผนที่เพื่อปักหมุด'}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

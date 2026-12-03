@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Calculator, 
   TrendingUp, 
@@ -13,7 +13,8 @@ import {
   Receipt,
   Scale,
   Printer,
-  Building2
+  Building2,
+  Satellite
 } from 'lucide-react';
 import { LandPlot, PortfolioSettings } from '../types/land';
 import { formatCurrency } from '../services/storage';
@@ -30,15 +31,35 @@ interface KPISimulatorProps {
   plots: LandPlot[];
   settings: PortfolioSettings;
   onUpdatePlot: (updatedPlot: LandPlot) => void;
+  initialPlotId?: string | null;
+  focusNonce?: number;
+  onOpenOnMap?: (plot: LandPlot) => void;
 }
 
 export const KPISimulator: React.FC<KPISimulatorProps> = ({
   plots,
   settings,
   onUpdatePlot,
+  initialPlotId,
+  focusNonce = 0,
+  onOpenOnMap,
 }) => {
   const activePlots = plots.filter((p) => p.status !== 'sold');
-  const [selectedPlotId, setSelectedPlotId] = useState<string>(activePlots[0]?.id || plots[0]?.id || '');
+  const [selectedPlotId, setSelectedPlotId] = useState<string>(
+    initialPlotId || activePlots[0]?.id || plots[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (initialPlotId && plots.some((p) => p.id === initialPlotId)) {
+      setSelectedPlotId(initialPlotId);
+    }
+  }, [initialPlotId, focusNonce, plots]);
+
+  useEffect(() => {
+    if (plots.length > 0 && !plots.some((p) => p.id === selectedPlotId)) {
+      setSelectedPlotId(activePlots[0]?.id || plots[0].id);
+    }
+  }, [plots, selectedPlotId]);
   const [targetMarginPercent, setTargetMarginPercent] = useState<number>(35); // 35% margin
   const [commissionRate, setCommissionRate] = useState<number>(settings.defaultCommissionRate || 3);
   const [taxRate, setTaxRate] = useState<number>(settings.defaultTaxRate || 2);
@@ -149,6 +170,18 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
 
             {selectedPlot && (
               <div className="p-3.5 rounded-lg bg-slate-800/60 border border-slate-700/60 text-xs space-y-2">
+                {onOpenOnMap && (
+                  <div className="flex justify-end pb-1 border-b border-slate-700/60">
+                    <button
+                      type="button"
+                      onClick={() => onOpenOnMap(selectedPlot)}
+                      className="text-[11px] text-cyan-300 hover:text-cyan-200 font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Satellite className="w-3.5 h-3.5" />
+                      <span>ดูตำแหน่งบนแผนที่ดาวเทียม</span>
+                    </button>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-400">
                     {isCondo && selectedPlot.condoInfo?.condoDeedNumber ? 'เลข อ.ช. 2 / เลขที่ดิน:' : 'เลขที่ดิน:'}

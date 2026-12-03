@@ -33,7 +33,8 @@ import {
   Sparkles,
   ChevronRight,
   Info,
-  Building2
+  Building2,
+  Satellite
 } from 'lucide-react';
 import { LandPlot, PortfolioSettings } from '../types/land';
 import { formatCurrency, formatThaiArea } from '../services/storage';
@@ -49,6 +50,7 @@ interface ReportsViewProps {
   plots: LandPlot[];
   settings: PortfolioSettings;
   onSelectPlot: (plot: LandPlot) => void;
+  onOpenOnMap?: (plot: LandPlot) => void;
 }
 
 // Helper to extract year from Thai/Gregorian date strings like "23/3/2569", "29-02-2555", "18/2/2568"
@@ -603,6 +605,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   plots,
   settings,
   onSelectPlot,
+  onOpenOnMap,
 }) => {
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [selectedLandType, setSelectedLandType] = useState<string>('all');
@@ -2062,13 +2065,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             {p.province} • {formatAreaOrCondo(p)}
                           </div>
                         </div>
-                        <div className="text-right">
-                          <div className={`font-mono font-bold text-sm ${paperPrintMode ? 'text-slate-950' : 'text-white'}`}>
-                            {formatCurrency(p.totalCost)}
+                        <div className="flex items-center gap-3">
+                          <div className="text-right">
+                            <div className={`font-mono font-bold text-sm ${paperPrintMode ? 'text-slate-950' : 'text-white'}`}>
+                              {formatCurrency(p.totalCost)}
+                            </div>
+                            <div className={`text-[10px] ${paperPrintMode ? 'text-slate-700' : 'text-slate-400'}`}>
+                              สัดส่วน {share.toFixed(1)}% ของพอร์ต
+                            </div>
                           </div>
-                          <div className={`text-[10px] ${paperPrintMode ? 'text-slate-700' : 'text-slate-400'}`}>
-                            สัดส่วน {share.toFixed(1)}% ของพอร์ต
-                          </div>
+                          {onOpenOnMap && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenOnMap(p);
+                              }}
+                              className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-emerald-600 text-cyan-400 hover:text-white transition-colors print:hidden cursor-pointer"
+                              title="ดูพิกัดดาวเทียมของแปลงนี้"
+                            >
+                              <Satellite className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );

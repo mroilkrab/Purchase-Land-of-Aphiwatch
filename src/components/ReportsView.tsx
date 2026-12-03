@@ -1887,7 +1887,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 ตารางสรุปผลกำไร-ขาดทุนย้อนหลังแยกตามปี พ.ศ.
               </h3>
               <span className={`text-xs font-semibold ${paperPrintMode ? 'text-slate-700' : 'text-slate-400'}`}>
-                วิเคราะห์แนวโน้มการเติบโตและการถือครอง
+                วิเคราะห์แนวโน้มการเติบโตและผลตอบแทน
               </span>
             </div>
 
@@ -2119,7 +2119,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               paperPrintMode ? 'bg-white border-slate-300 text-slate-800' : 'bg-slate-900/60 border-slate-800 text-slate-300'
             }`}>
               <span className={`font-bold block mb-1 ${paperPrintMode ? 'text-slate-950' : 'text-blue-400'}`}>
-                2. ระยะเวลาการถือครอง (Holding Period):
+                2. การเติบโตของมูลค่าทำเล (Capital Appreciation):
               </span>
               แปลงที่ซื้อตั้งแต่ปี พ.ศ. 2555 (เช่น มัณฑนา วัชรพล 2) มีมูลค่าประเมินและราคาขายปรับตัวสูงขึ้นอย่างมีนัยสำคัญจากโครงข่ายคมนาคมและรถไฟฟ้าที่ขยายตัว
             </div>

@@ -31,8 +31,6 @@ import {
   Calendar,
   Building,
   Tag,
-  Clock,
-  AlertTriangle,
   Printer,
   Receipt,
   Download,
@@ -44,7 +42,7 @@ import {
 } from 'lucide-react';
 
 import { LandPlot, LandStatus, PortfolioSettings } from '../types/land';
-import { formatCurrency, formatThaiArea, calculatePlotHoldingInfo } from '../services/storage';
+import { formatCurrency, formatThaiArea } from '../services/storage';
 import { LandComparisonModal } from './LandComparisonModal';
 import { LandMapView } from './LandMapView';
 import { getPlotLandTax, TAX_USAGE_CONFIGS } from '../services/landTax';
@@ -160,7 +158,6 @@ export const LandTable: React.FC<LandTableProps> = ({
   // Search & Filters State
   const [searchTerm, setSearchTerm] = useState(initialSearchTerm || '');
   const [statusFilter, setStatusFilter] = useState<string>(initialStatusFilter || 'all');
-  const [holdingAlertFilter, setHoldingAlertFilter] = useState<'all' | 'exceeded_12' | 'exceeded_24'>('all');
   const [condoOnlyFilter, setCondoOnlyFilter] = useState<boolean>(false);
   const [provinceFilter, setProvinceFilter] = useState<string>('all');
   const [districtFilter, setDistrictFilter] = useState<string>('all');
@@ -243,22 +240,6 @@ export const LandTable: React.FC<LandTableProps> = ({
     return plots.filter((p) => isCondoOrJuristicPlot(p)).length;
   }, [plots]);
 
-  // Holding Period Overdue Counts (Unsold plots exceeding 12 or 24 months)
-  const overdueCounts = useMemo(() => {
-    let exceeded_12 = 0;
-    let exceeded_24 = 0;
-    plots.forEach((p) => {
-      if (p.status !== 'sold') {
-        const info = calculatePlotHoldingInfo(p.purchaseDate);
-        if (info.isValid) {
-          if (info.monthsHeld >= 12) exceeded_12++;
-          if (info.monthsHeld >= 24) exceeded_24++;
-        }
-      }
-    });
-    return { exceeded_12, exceeded_24 };
-  }, [plots]);
-
   // Top Location Tags (Top 7 provinces and districts)
   const topLocationTags = useMemo(() => {
     const tagsMap: Record<string, { type: 'province' | 'district'; name: string; count: number }> = {};
@@ -282,7 +263,6 @@ export const LandTable: React.FC<LandTableProps> = ({
     let count = 0;
     if (searchTerm.trim() !== '') count++;
     if (statusFilter !== 'all') count++;
-    if (holdingAlertFilter !== 'all') count++;
     if (condoOnlyFilter) count++;
     if (provinceFilter !== 'all') count++;
     if (districtFilter !== 'all') count++;
@@ -290,13 +270,12 @@ export const LandTable: React.FC<LandTableProps> = ({
     if (pricePreset !== 'all') count++;
     if (minPrice !== '' || maxPrice !== '') count++;
     return count;
-  }, [searchTerm, statusFilter, holdingAlertFilter, condoOnlyFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice]);
+  }, [searchTerm, statusFilter, condoOnlyFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice]);
 
   // Reset all filters
   const handleResetFilters = () => {
     setSearchTerm('');
     setStatusFilter('all');
-    setHoldingAlertFilter('all');
     setCondoOnlyFilter(false);
     setProvinceFilter('all');
     setDistrictFilter('all');
@@ -386,18 +365,6 @@ export const LandTable: React.FC<LandTableProps> = ({
           }
         }
 
-        // 7. Holding Period Alert Tag Filter
-        if (holdingAlertFilter === 'exceeded_12') {
-          if (plot.status === 'sold') return false;
-          const info = calculatePlotHoldingInfo(plot.purchaseDate);
-          if (!info.isValid || info.monthsHeld < 12) return false;
-        }
-        if (holdingAlertFilter === 'exceeded_24') {
-          if (plot.status === 'sold') return false;
-          const info = calculatePlotHoldingInfo(plot.purchaseDate);
-          if (!info.isValid || info.monthsHeld < 24) return false;
-        }
-
         return true;
       })
       .sort((a, b) => {
@@ -421,7 +388,7 @@ export const LandTable: React.FC<LandTableProps> = ({
             return 0;
         }
       });
-  }, [plots, searchTerm, statusFilter, holdingAlertFilter, condoOnlyFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice, sortBy]);
+  }, [plots, searchTerm, statusFilter, condoOnlyFilter, provinceFilter, districtFilter, landTypeFilter, pricePreset, minPrice, maxPrice, sortBy]);
 
   // Aggregate stats for filtered plots
   const totalCostFiltered = useMemo(() => filteredPlots.reduce((sum, p) => sum + (Number(p.totalCost) || 0), 0), [filteredPlots]);
@@ -876,14 +843,13 @@ export const LandTable: React.FC<LandTableProps> = ({
               { id: 'consignment', label: '🟠 ขายฝาก', count: statusCounts.consignment },
               { id: 'sold', label: '🔴 ขายแล้ว', count: statusCounts.sold },
             ].map((st) => {
-              const isActive = statusFilter === st.id && holdingAlertFilter === 'all';
+              const isActive = statusFilter === st.id;
               return (
                 <button
                   key={st.id}
                   type="button"
                   onClick={() => {
                     setStatusFilter(st.id);
-                    setHoldingAlertFilter('all');
                   }}
                   className={`px-2.5 py-1 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
                     isActive
@@ -900,59 +866,6 @@ export const LandTable: React.FC<LandTableProps> = ({
                 </button>
               );
             })}
-
-            {/* Holding Alert Chips: > 12 Months and > 24 Months */}
-            {overdueCounts.exceeded_12 > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (holdingAlertFilter === 'exceeded_12') {
-                    setHoldingAlertFilter('all');
-                  } else {
-                    setHoldingAlertFilter('exceeded_12');
-                    setStatusFilter('all');
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer border ${
-                  holdingAlertFilter === 'exceeded_12'
-                    ? 'bg-amber-500 text-slate-950 font-bold border-amber-400 shadow-md shadow-amber-950/40 ring-1 ring-amber-300'
-                    : 'bg-amber-500/10 text-amber-300 border-amber-500/30 hover:bg-amber-500/20'
-                }`}
-                title="กรองเฉพาะแปลงที่ถือครองเกิน 1 ปี โดยยังไม่ได้ขาย"
-              >
-                <Clock className="w-3.5 h-3.5" />
-                <span>ถือครอง &gt; 1 ปี</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-900/80 font-mono font-bold">
-                  {overdueCounts.exceeded_12}
-                </span>
-              </button>
-            )}
-
-            {overdueCounts.exceeded_24 > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (holdingAlertFilter === 'exceeded_24') {
-                    setHoldingAlertFilter('all');
-                  } else {
-                    setHoldingAlertFilter('exceeded_24');
-                    setStatusFilter('all');
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer border ${
-                  holdingAlertFilter === 'exceeded_24'
-                    ? 'bg-rose-500 text-white font-bold border-rose-400 shadow-md shadow-rose-950/40 ring-1 ring-rose-300'
-                    : 'bg-rose-500/10 text-rose-300 border-rose-500/30 hover:bg-rose-500/20'
-                }`}
-                title="กรองเฉพาะแปลงที่ถือครองเกิน 2 ปี โดยยังไม่ได้ขาย"
-              >
-                <AlertTriangle className="w-3.5 h-3.5" />
-                <span>ถือครอง &gt; 2 ปี</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-900/80 font-mono font-bold">
-                  {overdueCounts.exceeded_24}
-                </span>
-              </button>
-            )}
 
             {/* Condominium / Juristic Person Quick Filter Chip */}
             <button

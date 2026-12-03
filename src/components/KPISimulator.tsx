@@ -65,7 +65,6 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
   const [taxRate, setTaxRate] = useState<number>(settings.defaultTaxRate || 2);
   const [includeLandTax, setIncludeLandTax] = useState<boolean>(true);
   const [includeCommonFee, setIncludeCommonFee] = useState<boolean>(true);
-  const [holdingPeriodMonths, setHoldingPeriodMonths] = useState<number>(settings.expectedHoldingPeriodMonths || 12);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   const selectedPlot = plots.find((p) => p.id === selectedPlotId) || activePlots[0] || plots[0];
@@ -74,13 +73,13 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
   const usableAreaSqm = Number(selectedPlot?.condoInfo?.usableAreaSqm) || 0;
   const annualCommonFee = calculateAnnualCommonFee(selectedPlot?.condoInfo);
   const monthlyCommonFee = calculateMonthlyCommonFee(selectedPlot?.condoInfo);
-  const accruedCommonFee = (isCondo && includeCommonFee && monthlyCommonFee > 0)
-    ? Math.round(monthlyCommonFee * holdingPeriodMonths)
+  const accruedCommonFee = (isCondo && includeCommonFee && annualCommonFee > 0)
+    ? Math.round(annualCommonFee)
     : 0;
 
   // Land and Building Tax calculation
-  const plotLandTax = selectedPlot ? getPlotLandTax(selectedPlot, holdingPeriodMonths) : null;
-  const accruedLandTax = (includeLandTax && plotLandTax) ? plotLandTax.accruedTaxForPeriod : 0;
+  const plotLandTax = selectedPlot ? getPlotLandTax(selectedPlot, 12) : null;
+  const accruedLandTax = (includeLandTax && plotLandTax) ? plotLandTax.annualTax : 0;
 
   // Simulator calculations
   const totalCost = selectedPlot?.totalCost || 0;
@@ -374,35 +373,6 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                       {plotLandTax.annualTax === 0 ? '0 ฿ (ยกเว้น 50 ล้านแรก)' : `${formatCurrency(plotLandTax.annualTax)} / ปี`}
                     </span>
                   </div>
-
-                  <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                    <div className="flex justify-between items-center text-[11px]">
-                      <span className="text-slate-400">ระยะเวลาถือครองจำลอง:</span>
-                      <span className="font-mono text-emerald-400 font-semibold">{holdingPeriodMonths} เดือน</span>
-                    </div>
-                    <div className="grid grid-cols-5 gap-1.5 pt-1">
-                      {[6, 12, 18, 24, 36].map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => setHoldingPeriodMonths(m)}
-                          className={`py-1 rounded-md text-center text-[11px] font-mono transition-colors cursor-pointer border ${
-                            holdingPeriodMonths === m
-                              ? 'bg-rose-600 text-white border-rose-500 font-bold shadow-xs'
-                              : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
-                          }`}
-                        >
-                          {m} ด.
-                        </button>
-                      ))}
-                    </div>
-                  <div className="flex justify-between items-center text-[11px] pt-1 text-slate-300">
-                      <span>ภาษีที่ดินสะสมตามระยะถือครอง:</span>
-                      <span className="font-mono font-bold text-rose-400">
-                        {formatCurrency(plotLandTax.accruedTaxForPeriod)}
-                      </span>
-                    </div>
-                  </div>
                 </div>
               )}
 
@@ -426,7 +396,7 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                   <div className="flex justify-between items-center text-[11px]">
                     <span className="text-slate-400">อัตราค่าส่วนกลาง ({formatCurrency(monthlyCommonFee)}/ด.):</span>
                     <span className="font-mono font-bold text-amber-300">
-                      {formatCurrency(monthlyCommonFee * holdingPeriodMonths)} ({holdingPeriodMonths} ด.)
+                      {formatCurrency(annualCommonFee)} / ปี
                     </span>
                   </div>
                 </div>
@@ -526,7 +496,7 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                 <div className="flex justify-between items-center text-xs py-1.5 border-b border-slate-800/80 text-rose-400 gap-2">
                   <span className="flex items-center gap-1">
                     <Receipt className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                    หัก ภาษีที่ดินและสิ่งปลูกสร้างสะสม ({holdingPeriodMonths} เดือน):
+                    หัก ภาษีที่ดินและสิ่งปลูกสร้าง (ต่อปี):
                   </span>
                   <span className="font-mono font-semibold shrink-0">-{formatCurrency(accruedLandTax)}</span>
                 </div>
@@ -536,7 +506,7 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                 <div className="flex justify-between items-center text-xs py-1.5 border-b border-slate-800/80 text-cyan-300 gap-2">
                   <span className="flex items-center gap-1">
                     <Building2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    หัก ค่าส่วนกลางนิติบุคคลอาคารชุดสะสม ({holdingPeriodMonths} เดือน):
+                    หัก ค่าส่วนกลางนิติบุคคลอาคารชุด (ต่อปี):
                   </span>
                   <span className="font-mono font-semibold shrink-0">-{formatCurrency(accruedCommonFee)}</span>
                 </div>
@@ -718,7 +688,7 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                   {includeLandTax && accruedLandTax > 0 && (
                     <tr>
                       <td className="p-2 font-medium border-r border-black text-rose-800">
-                        หัก: ภาษีที่ดินและสิ่งปลูกสร้างสะสม ({holdingPeriodMonths} เดือน)
+                        หัก: ภาษีที่ดินและสิ่งปลูกสร้าง (ต่อปี)
                       </td>
                       <td className="p-2 text-right font-mono text-rose-800 border-r border-black">
                         -{formatCurrency(accruedLandTax)}
@@ -729,7 +699,7 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                   {isCondo && includeCommonFee && accruedCommonFee > 0 && (
                     <tr>
                       <td className="p-2 font-medium border-r border-black text-rose-800">
-                        หัก: ค่าส่วนกลางนิติบุคคลอาคารชุดสะสม ({holdingPeriodMonths} เดือน)
+                        หัก: ค่าส่วนกลางนิติบุคคลอาคารชุด (ต่อปี)
                       </td>
                       <td className="p-2 text-right font-mono text-rose-800 border-r border-black">
                         -{formatCurrency(accruedCommonFee)}
@@ -766,7 +736,7 @@ export const KPISimulator: React.FC<KPISimulatorProps> = ({
                       {netROI.toFixed(2)}%
                     </td>
                     <td className="p-2 text-gray-700 text-[11px]">
-                      อัตราต่อปี (Annualized): ~{(holdingPeriodMonths > 0 ? (netROI / (holdingPeriodMonths / 12)).toFixed(2) : netROI.toFixed(2))}%/ปี (ระยะเวลา {holdingPeriodMonths} เดือน)
+                      ผลตอบแทนสุทธิหลังหักค่าใช้จ่ายและภาษีทั้งหมด
                     </td>
                   </tr>
                 </tbody>

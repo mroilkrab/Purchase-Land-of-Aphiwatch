@@ -16,7 +16,6 @@ import {
   Calculator,
   Calendar,
   Trash2,
-  Clock,
   AlertTriangle,
   CheckCircle2,
   Hourglass,
@@ -71,7 +70,7 @@ import {
   LandTaxUsageType,
   PlotActivityLogItem
 } from '../types/land';
-import { formatCurrency, formatThaiArea, calculatePlotHoldingInfo } from '../services/storage';
+import { formatCurrency, formatThaiArea } from '../services/storage';
 import { compressImageForStorage } from '../services/dbStorage';
 import { ensureLandPlotDriveFolder, uploadPlotImageToDrive } from '../services/googleDrive';
 import { getAccessToken } from '../services/firebaseAuth';
@@ -702,13 +701,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
 
   if (!plot) return null;
 
-  // Holding Period Calculations vs Settings
-  const holdingInfo = calculatePlotHoldingInfo(plot.purchaseDate);
-  const expectedHoldingMonths = settings?.expectedHoldingPeriodMonths || 12;
-  const isSold = plot.status === 'sold';
-  const monthsHeld = holdingInfo.monthsHeld;
-  const isOverdue = !isSold && monthsHeld > expectedHoldingMonths;
-  const monthsOverdue = isOverdue ? monthsHeld - expectedHoldingMonths : 0;
+  const annualReferenceMonths = 12;
 
   // Pipeline Status
   const currentStage = STATUS_STAGES.find((s) => s.status === plot.status) || STATUS_STAGES[0];
@@ -790,7 +783,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
   };
 
   // Land and Building Tax Calculation for this plot
-  const landTaxCalc = getPlotLandTax(plot, monthsHeld);
+  const landTaxCalc = getPlotLandTax(plot, annualReferenceMonths);
 
   // ROI Estimator Real-time Calculations
   const testSalePrice = Number(simulatedSalePrice) || 0;
@@ -798,12 +791,11 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
   const testGrossProfit = testSalePrice - testTotalCost;
   const testCommission = (testSalePrice * simCommissionRate) / 100;
   const testTax = (testSalePrice * simTaxRate) / 100;
-  const testHoldingCostTotal = monthsHeld * monthlyHoldingCost;
-  const testHoldingLandTax = includeLandTaxInRoi ? landTaxCalc.accruedTaxForPeriod : 0;
+  const testHoldingCostTotal = annualReferenceMonths * monthlyHoldingCost;
+  const testHoldingLandTax = includeLandTaxInRoi ? landTaxCalc.annualTax : 0;
   const testTotalCarrying = testHoldingCostTotal + testHoldingLandTax;
   const testNetProfit = testGrossProfit - testCommission - testTax - testTotalCarrying;
   const testNetRoi = testTotalCost > 0 ? (testNetProfit / testTotalCost) * 100 : 0;
-  const testAnnualizedRoi = monthsHeld > 0 ? (testNetRoi / (monthsHeld / 12)) : testNetRoi;
 
   // Save Land and Building Tax Settings
   const handleSaveTaxInfo = () => {
@@ -813,7 +805,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
       usageType: editUsageType,
       isIndividualOwner: editIsIndividual,
       vacantYears: editVacantYears,
-      monthsHeld,
+      monthsHeld: annualReferenceMonths,
     });
     const updated: LandPlot = {
       ...plot,
@@ -1404,25 +1396,9 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
           {/* TAB 1: OVERVIEW & FINANCIALS */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
-              {/* Holding Duration vs Expected Target */}
-              <div className={`p-4 rounded-xl border ${
-                isOverdue 
-                  ? 'bg-rose-950/20 border-rose-500/40 shadow-rose-950/20' 
-                  : 'bg-slate-950/60 border-slate-800'
-              }`}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-emerald-400" />
-                    <span className="font-semibold text-slate-200">
-                      ระยะเวลาถือครองจริง: <strong className="text-white">{holdingInfo.formattedDuration}</strong> ({monthsHeld} เดือน)
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-400 font-mono">
-                    เป้าหมายระบบ: {expectedHoldingMonths} เดือน {isOverdue && <span className="text-rose-400 font-bold">(เกินเป้า {monthsOverdue} เดือน)</span>}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
+              {/* Plot Summary Key Metrics */}
+              <div className="p-4 rounded-xl border bg-slate-950/60 border-slate-800">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
                     <span className="text-[11px] text-slate-400 block">วันที่ซื้อ:</span>
                     <span className="font-mono text-slate-200">{plot.purchaseDate || '-'}</span>
@@ -2096,10 +2072,10 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
 
                   <div className="sm:text-right border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-800">
                     <span className="text-[11px] text-slate-400 block">
-                      ภาษีที่ดินสะสมตามระยะถือครอง ({monthsHeld} เดือน):
+                      ประมาณการภาษีที่ดินรายปี:
                     </span>
                     <span className="text-base font-bold text-rose-300 font-mono">
-                      {formatCurrency(landTaxCalc.accruedTaxForPeriod)}
+                      {formatCurrency(landTaxCalc.annualTax)}
                     </span>
                   </div>
                 </div>
@@ -3008,7 +2984,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
 
                   <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-1">
                     <label className="text-slate-400 block font-medium">
-                      {calculateMonthlyCommonFee(plot.condoInfo) > 0 ? 'ค่าส่วนกลาง/ดูแล (บาท/เดือน)' : 'ค่าถือครอง/ดูแล (บาท/เดือน)'}
+                      {calculateMonthlyCommonFee(plot.condoInfo) > 0 ? 'ค่าส่วนกลาง/ดูแล (บาท/เดือน)' : 'ค่าดูแลบำรุงรักษา (บาท/เดือน)'}
                     </label>
                     <input
                       type="number"
@@ -3019,7 +2995,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                       className="w-full px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-white font-mono"
                     />
                     <span className="text-[10px] text-slate-500 block">
-                      สะสม {monthsHeld} ด.: {formatCurrency(testHoldingCostTotal)}
+                      ต่อปี (12 ด.): {formatCurrency(testHoldingCostTotal)}
                       {calculateMonthlyCommonFee(plot.condoInfo) > 0 && (
                         <span className="text-cyan-400 block">
                           (อิงค่าส่วนกลางนิติฯ ~{formatCurrency(calculateMonthlyCommonFee(plot.condoInfo))}/ด.)
@@ -3047,7 +3023,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                       {formatCurrency(landTaxCalc.annualTax)} / ปี
                     </div>
                     <span className="text-[10px] text-slate-400 block font-mono">
-                      สะสม {monthsHeld} ด.: {formatCurrency(landTaxCalc.accruedTaxForPeriod)}
+                      เฉลี่ย {formatCurrency(landTaxCalc.monthlyTax)} / เดือน
                     </span>
                   </div>
                 </div>
@@ -3085,9 +3061,6 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                       <span className="text-cyan-400 block font-semibold">ผลตอบแทนสุทธิ (Net ROI):</span>
                       <span className="font-mono font-bold text-cyan-300 text-base">
                         {testNetRoi.toFixed(1)}%
-                      </span>
-                      <span className="text-[10px] text-slate-500 font-mono block">
-                        (~{testAnnualizedRoi.toFixed(1)}% ต่อปี)
                       </span>
                     </div>
                   </div>
@@ -3485,7 +3458,6 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                   </div>
                 )}
                 <div><span style={{ color: '#64748b' }}>พิกัดดาวเทียม (GPS):</span> <strong>{plot.latitude && plot.longitude ? `${plot.latitude.toFixed(5)}, ${plot.longitude.toFixed(5)}` : 'ระบุในแผนที่'}</strong></div>
-                <div><span style={{ color: '#64748b' }}>ระยะเวลาถือครอง:</span> <strong>{holdingInfo.formattedDuration} ({monthsHeld} เดือน)</strong></div>
               </div>
             </div>
 
@@ -3544,9 +3516,9 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                   </strong>
                 </div>
                 <div>
-                  <span style={{ color: '#64748b' }}>ภาษีสะสมช่วงถือครอง ({monthsHeld} เดือน):</span>{' '}
-                  <strong style={{ color: landTaxCalc.accruedTaxForPeriod > 0 ? '#b91c1c' : '#15803d' }}>
-                    {formatCurrency(landTaxCalc.accruedTaxForPeriod)}
+                  <span style={{ color: '#64748b' }}>ภาษีที่ดินประเมินรายปี:</span>{' '}
+                  <strong style={{ color: landTaxCalc.annualTax > 0 ? '#b91c1c' : '#15803d' }}>
+                    {formatCurrency(landTaxCalc.annualTax)} / ปี
                   </strong>
                 </div>
               </div>
@@ -3559,7 +3531,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
               </h3>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', fontSize: '10px' }}>
                 <div><span style={{ color: '#64748b' }}>ราคาเป้าหมายตั้งใจขาย (Target Sale):</span> <strong style={{ color: '#047857' }}>{plot.targetSalePrice > 0 ? formatCurrency(plot.targetSalePrice) : 'ยังไม่ระบุ'}</strong></div>
-                <div><span style={{ color: '#64748b' }}>ต้นทุนถือครองและภาษีที่ดินสะสม:</span> <strong>{formatCurrency(testTotalCarrying)}</strong></div>
+                <div><span style={{ color: '#64748b' }}>ค่าดูแลและภาษีที่ดินรายปี:</span> <strong>{formatCurrency(testTotalCarrying)}</strong></div>
                 <div>
                   <span style={{ color: '#64748b' }}>กำไรสุทธิคาดการณ์ (Net Profit):</span>{' '}
                   <strong style={{ color: '#047857' }}>

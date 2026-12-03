@@ -7,21 +7,11 @@ import {
   MapPin, 
   PieChart, 
   CheckCircle2, 
-  Clock, 
   Landmark, 
   Layers, 
   ArrowUpRight, 
-  ShieldCheck, 
   BadgePercent,
-  AlertTriangle,
-  Bell,
-  ChevronDown,
-  ChevronUp,
-  AlertCircle,
   Sparkles,
-  ArrowRight,
-  Calculator,
-  Timer,
   Printer,
   Download,
   Eye,
@@ -32,7 +22,7 @@ import {
   Building2
 } from 'lucide-react';
 import { LandPlot, KPIStats, PortfolioSettings } from '../types/land';
-import { formatCurrency, formatThaiArea, calculatePlotHoldingInfo, HoldingPeriodInfo } from '../services/storage';
+import { formatCurrency, formatThaiArea } from '../services/storage';
 import { triggerPrint } from '../utils/print';
 import { isCondoOrJuristicPlot, calculateAnnualCommonFee, formatAreaOrCondo } from '../utils/condo';
 
@@ -59,50 +49,10 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
   onSelectPlot,
   onFilterTable,
 }) => {
-  // Holding Period Alert Configuration & State (Synced with settings)
-  const [alertThresholdMonths, setAlertThresholdMonths] = useState<number>(() => settings.expectedHoldingPeriodMonths || 12);
-  const [isAlertsExpanded, setIsAlertsExpanded] = useState<boolean>(true);
-
-  useEffect(() => {
-    if (settings.expectedHoldingPeriodMonths) {
-      setAlertThresholdMonths(settings.expectedHoldingPeriodMonths);
-    }
-  }, [settings.expectedHoldingPeriodMonths]);
-
-  // Compute holding period for all plots
-  const plotsWithHoldingInfo = useMemo(() => {
-    return plots.map((p) => ({
-      plot: p,
-      holding: calculatePlotHoldingInfo(p.purchaseDate),
-    }));
-  }, [plots]);
-
-  // Plots that have exceeded target holding period without being sold
-  const overduePlots = useMemo(() => {
-    return plotsWithHoldingInfo
-      .filter((item) => {
-        // Only unsold / active plots
-        if (item.plot.status === 'sold') return false;
-        if (!item.holding.isValid) return false;
-        return item.holding.monthsHeld >= alertThresholdMonths;
-      })
-      .sort((a, b) => b.holding.monthsHeld - a.holding.monthsHeld);
-  }, [plotsWithHoldingInfo, alertThresholdMonths]);
-
-  // Total capital tied up in overdue plots
-  const overdueCapitalTiedUp = useMemo(() => {
-    return overduePlots.reduce((sum, item) => sum + (Number(item.plot.totalCost) || 0), 0);
-  }, [overduePlots]);
-
-  // Total target value of overdue plots
-  const overdueTargetValue = useMemo(() => {
-    return overduePlots.reduce((sum, item) => sum + (Number(item.plot.targetSalePrice) || 0), 0);
-  }, [overduePlots]);
-
   // Print & PDF Export State
   const printReportRef = useRef<HTMLDivElement>(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
-  const [printScope, setPrintScope] = useState<'all' | 'selected' | 'overdue'>('all');
+  const [printScope, setPrintScope] = useState<'all' | 'selected'>('all');
   const [selectedPlotIds, setSelectedPlotIds] = useState<string[]>([]);
   const [printOrientation, setPrintOrientation] = useState<'landscape' | 'portrait'>('landscape');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -110,15 +60,12 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
 
   // Filtered plots to print for Dashboard
   const dashboardPrintPlots = useMemo(() => {
-    if (printScope === 'overdue') {
-      return overduePlots.map((item) => item.plot);
-    }
     if (printScope === 'selected') {
       const selected = plots.filter((p) => selectedPlotIds.includes(p.id));
       return selected.length > 0 ? selected : plots;
     }
     return plots;
-  }, [printScope, plots, overduePlots, selectedPlotIds]);
+  }, [printScope, plots, selectedPlotIds]);
 
   // Dynamic Dashboard Print Totals
   const dashboardPrintTotals = useMemo(() => {
@@ -208,7 +155,7 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
     triggerPrint(printOrientation);
   };
 
-  const handlePrintSection = (scope: 'all' | 'selected' | 'overdue' = 'all') => {
+  const handlePrintSection = (scope: 'all' | 'selected' = 'all') => {
     setPrintScope(scope);
     triggerPrint(printOrientation);
   };
@@ -343,11 +290,6 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
       setIsGeneratingPdf(false);
     }
   };
-
-  // All active (unsold) plots count
-  const totalActivePlots = useMemo(() => {
-    return plots.filter((p) => p.status !== 'sold').length;
-  }, [plots]);
 
   // Province distribution calculation
   const provinceStats = plots.reduce((acc, p) => {
@@ -845,259 +787,6 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* HOLDING PERIOD ALERT SYSTEM: Placed at the very bottom of KPIDashboard   */}
-      {/* ========================================================================= */}
-      <div className={`p-4 sm:p-5 rounded-2xl border transition-all shadow-xl ${
-        overduePlots.length > 0 
-          ? 'bg-gradient-to-br from-amber-950/30 via-slate-900 to-rose-950/20 border-amber-500/30 ring-1 ring-amber-500/20' 
-          : 'bg-slate-900/90 border-slate-800'
-      }`}>
-        {/* Header & Controls */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-800">
-          <div className="flex items-start sm:items-center gap-3">
-            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-lg ${
-              overduePlots.length > 0 
-                ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30 shadow-amber-950/50 animate-pulse' 
-                : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-            }`}>
-              {overduePlots.length > 0 ? (
-                <AlertTriangle className="w-5 h-5 text-amber-400" />
-              ) : (
-                <ShieldCheck className="w-5 h-5 text-emerald-400" />
-              )}
-            </div>
-
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                  ระบบแจ้งเตือนการถือครองที่ดิน (Holding Period &amp; Capital Alert)
-                </h2>
-                {overduePlots.length > 0 ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                    <Timer className="w-3 h-3" /> เกินกำหนด {overduePlots.length} แปลง
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    <CheckCircle2 className="w-3 h-3" /> สถานะปกติ
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                ติดตามแปลงที่ดินที่ยังไม่ได้ขาย (Unsold) และถือครองมานานกว่าเป้าหมาย เพื่อบริหารสภาพคล่องและเงินทุนจม
-              </p>
-            </div>
-          </div>
-
-          {/* Interactive Threshold Buttons & Toggle Accordion */}
-          <div className="flex items-center gap-2 flex-wrap self-end md:self-auto">
-            <span className="text-[11px] text-slate-400 font-medium">เกณฑ์แจ้งเตือน:</span>
-            <div className="inline-flex items-center bg-slate-800 p-0.5 rounded-xl border border-slate-700 text-xs">
-              {[
-                { months: 6, label: '6 เดือน' },
-                { months: 12, label: '1 ปี (12 ด.)' },
-                { months: 24, label: '2 ปี (24 ด.)' },
-                { months: 36, label: '3 ปี (36 ด.)' },
-              ].map((t) => (
-                <button
-                  key={t.months}
-                  type="button"
-                  onClick={() => setAlertThresholdMonths(t.months)}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition-all cursor-pointer ${
-                    alertThresholdMonths === t.months
-                      ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handlePrintSection('overdue')}
-              className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 hover:text-white border border-amber-500/40 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
-              title="พิมพ์รายงานเฉพาะแปลงที่ดินถือครองเกินกำหนด (A4 PDF / Print)"
-            >
-              <Printer className="w-3.5 h-3.5 text-amber-400" />
-              <span>พิมพ์รายงาน</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsAlertsExpanded(!isAlertsExpanded)}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors cursor-pointer"
-              title={isAlertsExpanded ? 'ย่อแถบแจ้งเตือน' : 'ขยายแถบแจ้งเตือน'}
-            >
-              {isAlertsExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
-
-        {/* Quick Metrics Bar for Overdue Plots */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3">
-          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
-            <span className="text-[11px] text-slate-400 block">แปลงถือครองเกินเป้าหมาย</span>
-            <span className="text-base sm:text-lg font-bold text-amber-400 font-mono">
-              {overduePlots.length} <span className="text-xs font-normal text-slate-400">/ {totalActivePlots} แปลงที่ถือครอง</span>
-            </span>
-          </div>
-
-          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
-            <span className="text-[11px] text-slate-400 block">เงินทุนจม (Capital Tied Up)</span>
-            <span className="text-base sm:text-lg font-bold text-rose-300 font-mono">
-              {formatCurrency(overdueCapitalTiedUp)}
-            </span>
-          </div>
-
-          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
-            <span className="text-[11px] text-slate-400 block">มูลค่าเป้าหมายขาย (KPI Target)</span>
-            <span className="text-base sm:text-lg font-bold text-emerald-400 font-mono">
-              {formatCurrency(overdueTargetValue)}
-            </span>
-          </div>
-
-          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
-            <span className="text-[11px] text-slate-400 block">กำไรเป้าหมายที่รอปลดล็อก</span>
-            <span className="text-base sm:text-lg font-bold text-teal-300 font-mono">
-              +{formatCurrency(Math.max(0, overdueTargetValue - overdueCapitalTiedUp))}
-            </span>
-          </div>
-        </div>
-
-        {/* Expandable Alert Plot Cards */}
-        {isAlertsExpanded && (
-          <div className="pt-4 space-y-2.5">
-            {overduePlots.length > 0 ? (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-400 px-1">
-                  <span>รายการแปลงที่ดินที่ถือครองเกิน {alertThresholdMonths} เดือน ({overduePlots.length} แปลง):</span>
-                  <button
-                    onClick={() => {
-                      if (onFilterTable) {
-                        onFilterTable('holding');
-                      } else {
-                        onNavigateToTable();
-                      }
-                    }}
-                    className="text-amber-400 hover:text-amber-300 font-medium flex items-center gap-1 cursor-pointer"
-                  >
-                    ดูแปลงทั้งหมดในตาราง <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                  {overduePlots.map(({ plot, holding }) => (
-                    <div
-                      key={plot.id}
-                      className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-amber-500/40 transition-all flex flex-col justify-between space-y-3 group"
-                    >
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300 font-bold">
-                                #{plot.orderNumber}
-                              </span>
-                              <h4 className="font-bold text-xs sm:text-sm text-slate-100 truncate group-hover:text-amber-300 transition-colors">
-                                {plot.title}
-                              </h4>
-                            </div>
-                            <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-1.5">
-                              <MapPin className="w-3 h-3 text-slate-500 shrink-0" />
-                              <span className="truncate">{plot.subdistrict}, {plot.district}, {plot.province}</span>
-                            </div>
-                          </div>
-
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border flex items-center gap-1 ${
-                            holding.monthsHeld >= 36
-                              ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                              : holding.monthsHeld >= 24
-                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                              : 'bg-yellow-500/15 text-yellow-300 border-yellow-500/30'
-                          }`}>
-                            <Clock className="w-3 h-3" />
-                            ถือครอง: {holding.formattedDuration}
-                          </span>
-                        </div>
-
-                        {/* Financial Snapshot */}
-                        <div className="grid grid-cols-3 gap-2 mt-3 pt-2.5 border-t border-slate-800/80 text-[11px]">
-                          <div>
-                            <span className="text-slate-500 block text-[10px]">วันที่ซื้อ:</span>
-                            <span className="font-mono text-slate-300">{plot.purchaseDate || '-'}</span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500 block text-[10px]">ต้นทุนจม:</span>
-                            <span className="font-mono font-semibold text-rose-300">{formatCurrency(plot.totalCost)}</span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500 block text-[10px]">ราคาตั้งใจขาย:</span>
-                            <span className="font-mono font-semibold text-emerald-400">{plot.targetSalePrice > 0 ? formatCurrency(plot.targetSalePrice) : '-'}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Action buttons */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/60">
-                        <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                          {holding.monthsHeld >= 24 ? (
-                            <span className="text-rose-400 font-semibold">⚠️ แนะนำปรับราคาเร่งขายหรือปล่อยเช่า</span>
-                          ) : (
-                            <span className="text-amber-400 font-medium">ควรวางแผนการตลาดหรือโปรโมท</span>
-                          )}
-                        </span>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {onNavigateToMap && (
-                            <button
-                              type="button"
-                              onClick={() => onNavigateToMap(plot.id)}
-                              className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
-                              title="ดูพิกัดดาวเทียมของแปลงนี้"
-                            >
-                              <MapPin className="w-3 h-3" />
-                              พิกัด
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onSelectPlot(plot)}
-                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium transition-colors cursor-pointer"
-                          >
-                            ดูแปลง
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onNavigateToSimulator(plot.id)}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                            title="ไปคำนวณและจำลองปรับราคาขายแปลงนี้"
-                          >
-                            <Calculator className="w-3 h-3" />
-                            ปรับราคา KPI
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="p-4 rounded-xl bg-slate-950/40 border border-slate-800/80 text-center space-y-1">
-                <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
-                <p className="text-xs font-semibold text-slate-200">
-                  ไม่มีแปลงที่ดินที่ถือครองเกิน {alertThresholdMonths} เดือน
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  พอร์ตการถือครองที่ดินอยู่ในเกณฑ์เวลาที่กำหนด สามารถปรับเกณฑ์แจ้งเตือนด้านบนเพื่อดูระยะเวลาอื่น
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
       {/* Print & PDF Modal for Dashboard */}
       {isPrintModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in no-print">
@@ -1112,7 +801,7 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
                     พิมพ์รายงาน & ส่งออก PDF แดชบอร์ด KPI
                   </h3>
                   <p className="text-xs text-slate-400">
-                    สรุปภาพรวมพอร์ตการลงทุน ตัวชี้วัดสำคัญ และความเสี่ยงการถือครอง
+                    สรุปภาพรวมพอร์ตการลงทุนและตัวชี้วัดสำคัญ KPI
                   </p>
                 </div>
               </div>
@@ -1179,7 +868,7 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
                   เลือกขอบเขตรายงานแดชบอร์ด:
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setPrintScope('all')}
@@ -1212,21 +901,6 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
                     <div className="font-semibold text-white">เฉพาะที่เลือก</div>
                     <div className="text-[11px] text-cyan-400 font-mono mt-0.5 font-bold">
                       {selectedPlotIds.length > 0 ? `${selectedPlotIds.length} แปลง` : 'เลือกแปลงเอง'}
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPrintScope('overdue')}
-                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                      printScope === 'overdue'
-                        ? 'bg-emerald-500/15 border-emerald-500 text-white font-semibold ring-1 ring-emerald-500/30'
-                        : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:bg-slate-800'
-                    }`}
-                  >
-                    <div className="font-semibold text-white">ถือครองเกินกำหนด</div>
-                    <div className="text-[11px] text-amber-400 font-mono mt-0.5 font-bold">
-                      {overduePlots.length} แปลง
                     </div>
                   </button>
                 </div>
@@ -1373,7 +1047,7 @@ export const KPIDashboard: React.FC<KPIDashboardProps> = ({
             </p>
             <p>วันที่พิมพ์: <span className="font-semibold text-black">{new Date().toLocaleDateString('th-TH', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} น.</span></p>
             <p>ขอบเขต: <span className="font-semibold text-black">
-              {printScope === 'overdue' ? `แปลงถือครองเกินกำหนด (${dashboardPrintPlots.length} แปลง)` : printScope === 'selected' ? `เฉพาะแปลงที่เลือก (${dashboardPrintPlots.length} แปลง)` : `ทั้งหมดในพอร์ต (${dashboardPrintPlots.length} แปลง)`}
+              {printScope === 'selected' ? `เฉพาะแปลงที่เลือก (${dashboardPrintPlots.length} แปลง)` : `ทั้งหมดในพอร์ต (${dashboardPrintPlots.length} แปลง)`}
             </span></p>
           </div>
         </div>

@@ -2108,44 +2108,6 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
               </div>
             </div>
 
-            {/* Expected Holding Period Settings */}
-            <div className="pt-1">
-              <label className="block text-xs text-slate-400 mb-1 flex items-center justify-between">
-                <span>ระยะเวลาถือครองเป้าหมาย (Expected Holding Period)</span>
-                <span className="text-emerald-400 font-mono font-bold">
-                  {formData.expectedHoldingPeriodMonths || 12} เดือน ({(formData.expectedHoldingPeriodMonths || 12) >= 12 ? `${((formData.expectedHoldingPeriodMonths || 12) / 12).toFixed(1).replace('.0', '')} ปี` : 'ระยะสั้น'})
-                </span>
-              </label>
-              <div className="grid grid-cols-4 gap-2 mb-2">
-                {[6, 12, 24, 36].map((months) => (
-                  <button
-                    key={months}
-                    type="button"
-                    onClick={() => setFormData({ ...formData, expectedHoldingPeriodMonths: months })}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-mono font-semibold border transition-all cursor-pointer ${
-                      (formData.expectedHoldingPeriodMonths || 12) === months
-                        ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400 shadow-sm'
-                        : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {months < 12 ? `${months} ด.` : `${months / 12} ปี`}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="number"
-                min="1"
-                max="120"
-                value={formData.expectedHoldingPeriodMonths || 12}
-                onChange={(e) => setFormData({ ...formData, expectedHoldingPeriodMonths: Math.max(1, Number(e.target.value)) })}
-                className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 font-mono text-xs"
-                placeholder="ระบุจำนวนเดือน (เช่น 12 หรือ 24)"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">
-                ใช้กำหนดเป้าหมายสำหรับ Visual Progress Indicator ในหน้าดูรายละเอียดแปลง และระบบแจ้งเตือนการถือครอง
-              </p>
-            </div>
-
             {/* Theme Selection Setting (โหมดมืด / โหมดสว่าง) */}
             <div className="pt-2 border-t border-slate-800">
               <label className="block text-xs text-slate-400 mb-1.5 font-medium">

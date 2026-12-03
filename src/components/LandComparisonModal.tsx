@@ -16,7 +16,7 @@ import {
   Maximize2
 } from 'lucide-react';
 import { LandPlot, PortfolioSettings } from '../types/land';
-import { formatCurrency, formatThaiArea, calculatePlotHoldingInfo } from '../services/storage';
+import { formatCurrency, formatThaiArea } from '../services/storage';
 import { triggerPrint } from '../utils/print';
 import { isCondoOrJuristicPlot, calculateAnnualCommonFee, getDebtFreeCertMeta, formatAreaOrCondo } from '../utils/condo';
 
@@ -86,7 +86,6 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
         const target = p.targetSalePrice || (p.totalCost * 1.3);
         return `${(((target - p.totalCost) / p.totalCost) * 100).toFixed(1)}%`;
       })],
-      ['ระยะเวลาถือครอง', ...plots.map((p) => calculatePlotHoldingInfo(p.purchaseDate).formattedDuration)],
     ];
 
     const csvContent = '\uFEFF' + [
@@ -441,23 +440,7 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
                   })}
                 </tr>
 
-                {/* 11. Holding Duration */}
-                <tr className="hover:bg-slate-900/40">
-                  <td className="p-3 font-medium text-slate-400 sticky left-0 bg-slate-950/95 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.3)]">
-                    ระยะเวลาถือครองปัจจุบัน
-                  </td>
-                  {plots.map((plot) => {
-                    const holding = calculatePlotHoldingInfo(plot.purchaseDate);
-                    return (
-                      <td key={plot.id} className="p-3 border-l border-slate-800/60 font-mono text-slate-300 text-xs">
-                        <div>{holding.formattedDuration}</div>
-                        <div className="text-[11px] text-slate-500">ซื้อเมื่อ: {plot.purchaseDate || '-'}</div>
-                      </td>
-                    );
-                  })}
-                </tr>
-
-                {/* 12. Location & Maps */}
+                {/* 11. Location & Maps */}
                 <tr className="hover:bg-slate-900/40">
                   <td className="p-3 font-medium text-slate-400 sticky left-0 bg-slate-950/95 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.3)]">
                     พิกัดและ Google Maps
@@ -705,14 +688,6 @@ export const LandComparisonModal: React.FC<LandComparisonModalProps> = ({
                   </td>
                 );
               })}
-            </tr>
-            <tr>
-              <td className="p-2 font-bold bg-gray-50 border-r border-black">ระยะเวลาถือครองปัจจุบัน</td>
-              {plots.map((p) => (
-                <td key={p.id} className="p-2 border-r last:border-r-0 border-black">
-                  {calculatePlotHoldingInfo(p.purchaseDate).formattedDuration}
-                </td>
-              ))}
             </tr>
           </tbody>
         </table>

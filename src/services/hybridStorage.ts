@@ -1,14 +1,14 @@
 import { LandPlot, PortfolioSettings } from '../types/land';
 import { savePlotsToStorage, saveSettingsToStorage } from './storage';
 import { getAccessToken, getSheetsAccessToken, isInsufficientScopesError } from './firebaseAuth';
-import { ensureDriveFolder, uploadJsonSnapshotToDrive } from './googleDrive';
+import { ensureDriveFolder, syncPortfolioUpdateToGoogleDrive, uploadJsonSnapshotToDrive } from './googleDrive';
 
 import { createGoogleSheet, updateExistingGoogleSheet } from './googleSheets';
 import { CloudflareD1Config, syncWithCloudflareD1 } from './cloudflareD1';
 
 export interface HybridSyncResult {
   local: { success: boolean; message: string };
-  googleDrive: { success: boolean; message: string; fileId?: string; folderId?: string; webViewLink?: string };
+  googleDrive: { success: boolean; message: string; fileId?: string; folderId?: string; webViewLink?: string; folderWebViewLink?: string };
   googleSheets: { success: boolean; message: string; spreadsheetUrl?: string };
   cloudflareD1: { success: boolean; message: string; mode: 'remote' | 'simulated' };
   timestamp: string;
@@ -67,21 +67,22 @@ export const runHybridSync = async (
   try {
     const accessToken = (await getSheetsAccessToken()) || (await getAccessToken());
     if (accessToken) {
-      // 3A. Google Drive Snapshot
+      // 3A. Google Drive Live Upsert + Backup Snapshot
       try {
-        let folderId: string | null = null;
-        try {
-          folderId = await ensureDriveFolder(accessToken, 'Land_Portfolio_Manager');
-        } catch (e) {
-          console.warn('Could not ensure Drive folder, uploading to Drive root:', e);
-        }
+        const driveLive = await syncPortfolioUpdateToGoogleDrive(accessToken, {
+          plots,
+          settings,
+          actionLabel: 'ซิงค์ไฮบริดทั้งหมด (Hybrid Sync)',
+        });
+        const folderId = driveLive.folderId || (await ensureDriveFolder(accessToken, 'Land_Portfolio_Manager'));
         const driveUpload = await uploadJsonSnapshotToDrive(accessToken, folderId, plots, settings);
         result.googleDrive = {
           success: true,
-          message: `อัปโหลดไฟล์สำรองเข้า Google Drive สำเร็จ (${driveUpload.fileName})`,
-          fileId: driveUpload.fileId,
+          message: `อัปเดต ${driveLive.liveFileName} และสำรอง ${driveUpload.fileName} เข้า Google Drive สำเร็จ`,
+          fileId: driveLive.liveFileId || driveUpload.fileId,
           folderId: folderId || undefined,
-          webViewLink: driveUpload.webViewLink,
+          webViewLink: driveLive.liveFileWebViewLink || driveUpload.webViewLink,
+          folderWebViewLink: driveLive.folderWebViewLink,
         };
       } catch (driveErr: any) {
         const isScope = isInsufficientScopesError(driveErr);

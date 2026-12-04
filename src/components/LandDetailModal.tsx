@@ -72,8 +72,15 @@ import {
 } from '../types/land';
 import { formatCurrency, formatThaiArea } from '../services/storage';
 import { compressImageForStorage } from '../services/dbStorage';
-import { ensureLandPlotDriveFolder, uploadPlotImageToDrive } from '../services/googleDrive';
-import { getAccessToken } from '../services/firebaseAuth';
+import {
+  syncPortfolioUpdateToGoogleDrive,
+} from '../services/googleDrive';
+import {
+  getSheetsAccessToken,
+  hasGrantedSheetsScope,
+  googleSignIn,
+  isInsufficientScopesError,
+} from '../services/firebaseAuth';
 import { getPlotLandTax, calculateLandTax, inferDefaultTaxUsage, TAX_USAGE_CONFIGS } from '../services/landTax';
 import { triggerPrint } from '../utils/print';
 import {
@@ -183,7 +190,7 @@ interface LandDetailModalProps {
   onSimulate: (plot: LandPlot) => void;
   onOpenOnMap?: (plot: LandPlot) => void;
   onDelete?: (plot: LandPlot) => void;
-  onUpdatePlot?: (plot: LandPlot) => void;
+  onUpdatePlot?: (plot: LandPlot, options?: { navigateToMap?: boolean; skipConfirmDrive?: boolean }) => void;
   settings?: PortfolioSettings;
   user?: User | null;
   onLoginGoogle?: () => void;
@@ -608,6 +615,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
 
   // Google Drive Photos Sync State
   const [isSyncingDrive, setIsSyncingDrive] = useState(false);
+  const [showDriveUploadConfirm, setShowDriveUploadConfirm] = useState(false);
   const [driveFolderLink, setDriveFolderLink] = useState<string | null>(plot?.driveFolderWebViewLink || null);
 
   useEffect(() => {
@@ -866,75 +874,69 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
     showToast('ลบโน้ตด่วนแล้ว');
   };
 
-  // Sync / Upload Photos to Google Drive Folder
-  const handleSyncPhotosToDrive = async () => {
-    const token = await getAccessToken();
-    if (!token) {
-      if (onLoginGoogle) {
-        onLoginGoogle();
-      } else {
-        showToast('กรุณาเข้าสู่ระบบ Google เพื่อเปิดใช้งาน Google Drive');
-      }
-      return;
-    }
-
+  // Sync / Upload Photos & Plot Data to Google Drive Folder (explicitly confirmed)
+  const executeConfirmedDriveSync = async () => {
+    setShowDriveUploadConfirm(false);
     try {
       setIsSyncingDrive(true);
-      showToast('กำลังเตรียมโฟลเดอร์ใน Google Drive...');
-
-      // 1. Ensure Folder named after this plot
-      const folderRes = await ensureLandPlotDriveFolder(token, plot.orderNumber, plot.title);
-      if (!folderRes) {
-        throw new Error('ไม่สามารถสร้างหรือค้นหาโฟลเดอร์สำหรับแปลงนี้ใน Google Drive ได้');
-      }
-
-      setDriveFolderLink(folderRes.webViewLink);
-
-      // 2. Upload any photos that aren't on Drive yet
-      let uploadedCount = 0;
-      const updatedImages: LandPlotImage[] = [];
-
-      if (plot.images && plot.images.length > 0) {
-        showToast(`กำลังอัปโหลดรูปภาพ (${plot.images.length} รูป) ไปยัง Google Drive...`);
-        for (const img of plot.images) {
-          if (!img.driveFileId && img.url.startsWith('data:')) {
-            try {
-              const res = await uploadPlotImageToDrive(
-                token,
-                folderRes.folderId,
-                img.url,
-                img.title || `photo_plot_${plot.orderNumber}`
-              );
-              updatedImages.push({
-                ...img,
-                driveFileId: res.fileId,
-                driveWebViewLink: res.webViewLink,
-                driveThumbnailLink: res.thumbnailLink,
-              });
-              uploadedCount++;
-            } catch (imgErr) {
-              console.warn('Skipped image upload error:', imgErr);
-              updatedImages.push(img);
-            }
-          } else {
-            updatedImages.push(img);
-          }
+      let token = await getSheetsAccessToken();
+      if (!token || !hasGrantedSheetsScope()) {
+        showToast('🔑 กรุณายืนยันสิทธิ์ Google Drive ในหน้าต่างป๊อปอัป...');
+        const authRes = await googleSignIn({ requestSheetsScope: true });
+        token = authRes?.accessToken || null;
+        if (!token) {
+          showToast('ยกเลิกการเชื่อมต่อ Google Drive');
+          setIsSyncingDrive(false);
+          return;
         }
       }
 
-      // 3. Save Folder Link & Image Drive IDs to Plot
-      if (onUpdatePlot) {
-        const updatedPlot: LandPlot = {
-          ...plot,
-          driveFolderId: folderRes.folderId,
-          driveFolderWebViewLink: folderRes.webViewLink,
-          images: updatedImages.length > 0 ? updatedImages : plot.images,
-          updatedAt: new Date().toISOString(),
-        };
-        onUpdatePlot(updatedPlot);
+      showToast('กำลังซิงค์รูปภาพและข้อมูลแปลงเข้า Google Drive...');
+      const runSync = (tok: string) =>
+        syncPortfolioUpdateToGoogleDrive(tok, {
+          plots: [plot],
+          settings: settings || {
+            ownerName: 'อภิวัชร์',
+            portfolioTitle: 'ระบบจัดการที่ดิน',
+            defaultCommissionRate: 3,
+            defaultTaxRate: 2,
+            currency: 'THB',
+          },
+          mutatedPlot: plot,
+          actionLabel: `อัปโหลดรูปภาพและข้อมูลแปลง #${plot.orderNumber}`,
+        });
+
+      let driveRes;
+      try {
+        driveRes = await runSync(token);
+      } catch (innerErr: any) {
+        if (
+          isInsufficientScopesError(innerErr) ||
+          innerErr?.message?.includes('เซสชัน Google หมดอายุ')
+        ) {
+          const reAuth = await googleSignIn({ requestSheetsScope: true });
+          if (!reAuth?.accessToken) throw innerErr;
+          driveRes = await runSync(reAuth.accessToken);
+        } else {
+          throw innerErr;
+        }
       }
 
-      showToast(`ซิงค์โฟลเดอร์และอัปโหลด ${uploadedCount} รูปลง Google Drive สำเร็จ!`);
+      if (driveRes.plotFolderWebViewLink) {
+        setDriveFolderLink(driveRes.plotFolderWebViewLink);
+      }
+
+      if (onUpdatePlot && driveRes.updatedMutatedPlot) {
+        onUpdatePlot(
+          {
+            ...driveRes.updatedMutatedPlot,
+            updatedAt: new Date().toISOString(),
+          },
+          { navigateToMap: false, skipConfirmDrive: true }
+        );
+      }
+
+      showToast(`ซิงค์โฟลเดอร์ รูปภาพ และข้อมูลแปลง #${plot.orderNumber} ลง Google Drive + Firebase สำเร็จ!`);
     } catch (err: any) {
       console.error('Google Drive sync error:', err);
       showToast(`ข้อผิดพลาด Google Drive: ${err.message || 'ไม่สามารถซิงค์ได้'}`);
@@ -3178,11 +3180,12 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      onClick={handleSyncPhotosToDrive}
+                      type="button"
+                      onClick={() => setShowDriveUploadConfirm(true)}
                       disabled={isSyncingDrive}
-                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-blue-600/30 transition-all cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-blue-600/30 transition-all cursor-pointer disabled:opacity-50"
                     >
                       {isSyncingDrive ? (
                         <>
@@ -3192,7 +3195,7 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                       ) : (
                         <>
                           <UploadCloud className="w-4 h-4" />
-                          <span>ซิงค์รูปทั้งหมดขึ้น Google Drive</span>
+                          <span>ซิงค์รูปและข้อมูลขึ้น Google Drive</span>
                         </>
                       )}
                     </button>
@@ -3211,6 +3214,30 @@ export const LandDetailModal: React.FC<LandDetailModalProps> = ({
                     )}
                   </div>
                 </div>
+
+                {showDriveUploadConfirm && (
+                  <div className="p-3.5 rounded-xl bg-blue-950/50 border border-blue-500/40 space-y-2.5 text-xs">
+                    <div className="font-semibold text-blue-100">
+                      ยืนยันอัปโหลดรูปภาพ ({plot.images?.length || 0} รูป) และอัปเดตไฟล์ ข้อมูลแปลง_{plot.orderNumber.toString().padStart(2, '0')}.json เข้า Google Drive?
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={executeConfirmedDriveSync}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+                      >
+                        ยืนยันอัปโหลดเข้า Drive + Firebase
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowDriveUploadConfirm(false)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono text-slate-300 flex items-center justify-between">
                   <span>ชื่อโฟลเดอร์ใน Drive:</span>

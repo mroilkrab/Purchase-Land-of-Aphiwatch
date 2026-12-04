@@ -33,12 +33,19 @@ import {
   Plus,
   Crosshair,
   AlertCircle,
-  Building2
+  Building2,
+  Loader2
 } from 'lucide-react';
 import { LandPlot, LandStatus } from '../types/land';
 import { formatCurrency, formatThaiArea } from '../services/storage';
 import { formatAreaOrCondo, isCondoOrJuristicPlot } from '../utils/condo';
-import { buildGoogleMapsUrl, getProvinceDefaultCoords } from '../utils/realtimeSync';
+import {
+  buildGoogleMapsUrl,
+  getProvinceDefaultCoords,
+  hydratePlotCoordinates,
+  isShortGoogleMapsUrl,
+  resolveGoogleMapsInput,
+} from '../utils/realtimeSync';
 
 export interface StatusConfig {
   key: LandStatus;
@@ -225,27 +232,57 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
   const [isFilterSidebarOpen, setIsFilterSidebarOpen] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Filter plots that have valid coordinates vs unpinned plots
-  const plotsWithCoords = useMemo(() => {
-    return plots.filter(
-      (p) => typeof p.latitude === 'number' && typeof p.longitude === 'number' && !isNaN(p.latitude) && !isNaN(p.longitude)
-    );
+  const [isAutoResolvingLinks, setIsAutoResolvingLinks] = useState<boolean>(false);
+
+  // Hydrate missing lat/lng automatically from any parseable Google Maps URL on plot or sub-parcels
+  const resolvedPlots = useMemo(() => {
+    return plots.map((p) => hydratePlotCoordinates(p));
   }, [plots]);
 
+  // Filter plots that have valid coordinates vs unpinned plots
+  const plotsWithCoords = useMemo(() => {
+    return resolvedPlots.filter(
+      (p) => typeof p.latitude === 'number' && typeof p.longitude === 'number' && !isNaN(p.latitude) && !isNaN(p.longitude)
+    );
+  }, [resolvedPlots]);
+
   const plotsWithoutCoords = useMemo(() => {
-    return plots.filter(
+    return resolvedPlots.filter(
       (p) => typeof p.latitude !== 'number' || typeof p.longitude !== 'number' || isNaN(p.latitude) || isNaN(p.longitude)
     );
-  }, [plots]);
+  }, [resolvedPlots]);
+
+  const handleAutoResolveUnpinnedMapsLinks = async () => {
+    if (!onUpdatePlot || isAutoResolvingLinks) return;
+    const candidates = plotsWithoutCoords.filter((p) => p.mapsUrl && isShortGoogleMapsUrl(p.mapsUrl));
+    if (candidates.length === 0) return;
+
+    setIsAutoResolvingLinks(true);
+    try {
+      for (const p of candidates) {
+        const resolved = await resolveGoogleMapsInput(p.mapsUrl);
+        if (resolved) {
+          onUpdatePlot({
+            ...p,
+            latitude: resolved.lat,
+            longitude: resolved.lng,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    } finally {
+      setIsAutoResolvingLinks(false);
+    }
+  };
 
   // Real-time sync of activePlot & pinningPlot whenever plots array updates
   useEffect(() => {
     setActivePlot((prev) => {
-      if (!prev) return plotsWithCoords[0] || plots[0] || null;
-      return plots.find((p) => p.id === prev.id) || plotsWithCoords[0] || plots[0] || null;
+      if (!prev) return plotsWithCoords[0] || resolvedPlots[0] || null;
+      return resolvedPlots.find((p) => p.id === prev.id) || plotsWithCoords[0] || resolvedPlots[0] || null;
     });
-    setPinningPlot((prev) => (prev ? plots.find((p) => p.id === prev.id) || null : null));
-  }, [plots, plotsWithCoords]);
+    setPinningPlot((prev) => (prev ? resolvedPlots.find((p) => p.id === prev.id) || null : null));
+  }, [resolvedPlots, plotsWithCoords]);
 
   // Rich plot count, area, and financial statistics per status
   const statusStats = useMemo(() => {
@@ -365,7 +402,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
   // Dynamic province summary derived in real time from all plots
   const provinceSummary = useMemo(() => {
     const map = new Map<string, { province: string; totalCount: number; pinnedCount: number }>();
-    plots.forEach((p) => {
+    resolvedPlots.forEach((p) => {
       const prov = (p.province || '').trim();
       if (!prov) return;
       const existing = map.get(prov) || { province: prov, totalCount: 0, pinnedCount: 0 };
@@ -376,7 +413,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       map.set(prov, existing);
     });
     return Array.from(map.values()).sort((a, b) => b.totalCount - a.totalCount);
-  }, [plots]);
+  }, [resolvedPlots]);
 
   const provinces = useMemo(() => provinceSummary.map((item) => item.province), [provinceSummary]);
 
@@ -588,6 +625,51 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
       marker.addTo(markersLayerRef.current!);
       markersByIdRef.current[plot.id] = marker;
+
+      // Also drop pins for any sub-parcels that have distinct coordinates from the parent plot
+      if (Array.isArray(plot.subParcels) && plot.subParcels.length > 0) {
+        plot.subParcels.forEach((sp, spIdx) => {
+          if (
+            typeof sp.latitude !== 'number' ||
+            typeof sp.longitude !== 'number' ||
+            isNaN(sp.latitude) ||
+            isNaN(sp.longitude)
+          ) {
+            return;
+          }
+          const isSameAsParent =
+            Math.abs(sp.latitude - plot.latitude!) < 0.00005 &&
+            Math.abs(sp.longitude - plot.longitude!) < 0.00005;
+          if (isSameAsParent) return;
+
+          const spLatLng: [number, number] = [sp.latitude, sp.longitude];
+          bounds.extend(spLatLng);
+
+          const subIcon = L.divIcon({
+            className: 'custom-plot-marker',
+            html: `
+              <div class="flex flex-col items-center cursor-pointer">
+                <div class="px-1.5 py-0.5 rounded-full shadow-lg font-bold font-mono text-[10px] border bg-slate-900/95 text-emerald-300 border-emerald-400">
+                  #${plot.orderNumber}.${spIdx + 1}
+                </div>
+              </div>
+            `,
+            iconSize: [34, 22],
+            iconAnchor: [17, 11],
+          });
+
+          const subMarker = L.marker(spLatLng, { icon: subIcon });
+          subMarker.bindPopup(`
+            <div style="font-size:12px;color:#e2e8f0;min-width:190px">
+              <div style="font-weight:700;color:#fff">#${plot.orderNumber}.${spIdx + 1} โฉนด ${sp.deedNumber || '-'}</div>
+              <div style="font-size:11px;color:#94a3b8;margin-top:2px">${plot.title}</div>
+              <div style="font-size:11px;color:#fbbf24;margin-top:4px">${formatThaiArea(sp.rai, sp.ngan, sp.sqWah)}</div>
+              <div style="font-size:10px;color:#34d399;margin-top:2px">${sp.latitude.toFixed(5)}, ${sp.longitude.toFixed(5)}</div>
+            </div>
+          `);
+          subMarker.addTo(markersLayerRef.current!);
+        });
+      }
     });
 
     if (!pinningPlot && filteredPlots.length > 0 && bounds.isValid() && !focusedPlotId) {
@@ -701,8 +783,8 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
   // Focus specific plot when navigated here from Table, Detail Modal, KPI Dashboard, or newly added plot
   useEffect(() => {
-    if (!focusedPlotId || plots.length === 0) return;
-    const target = plots.find((p) => p.id === focusedPlotId);
+    if (!focusedPlotId || resolvedPlots.length === 0) return;
+    const target = resolvedPlots.find((p) => p.id === focusedPlotId);
     if (!target) return;
 
     setActivePlot(target);
@@ -934,6 +1016,21 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            {onUpdatePlot && plotsWithoutCoords.some((p) => p.mapsUrl && isShortGoogleMapsUrl(p.mapsUrl)) && (
+              <button
+                type="button"
+                disabled={isAutoResolvingLinks}
+                onClick={handleAutoResolveUnpinnedMapsLinks}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 transition-colors cursor-pointer shadow-sm disabled:opacity-50"
+              >
+                {isAutoResolvingLinks ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <MapPin className="w-3 h-3" />
+                )}
+                <span>ดึงหมุดจากลิงก์ Maps อัตโนมัติ</span>
+              </button>
+            )}
             {plotsWithoutCoords.map((p) => (
               <button
                 key={p.id}

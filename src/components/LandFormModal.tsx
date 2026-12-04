@@ -44,7 +44,14 @@ import { calculateLandTax, inferDefaultTaxUsage, TAX_USAGE_CONFIGS } from '../se
 import { SnapDeedCameraModal } from './SnapDeedCameraModal';
 import { triggerPrint } from '../utils/print';
 import { isCondoType, isCondoOrJuristicPlot, calculateAnnualCommonFee, getDebtFreeCertMeta, getOwnershipQuotaLabel, formatAreaOrCondo } from '../utils/condo';
-import { parseCoordinatesFromInput, buildGoogleMapsUrl, getProvinceDefaultCoords } from '../utils/realtimeSync';
+import {
+  parseCoordinatesFromInput,
+  resolveGoogleMapsInput,
+  isShortGoogleMapsUrl,
+  hydratePlotCoordinates,
+  buildGoogleMapsUrl,
+  getProvinceDefaultCoords,
+} from '../utils/realtimeSync';
 
 interface LandFormModalProps {
   isOpen: boolean;
@@ -63,6 +70,19 @@ interface LandFormModalProps {
     sheetUrl?: string;
     lastSynced?: string;
   };
+  driveSyncStatus?: {
+    status: 'idle' | 'syncing' | 'success' | 'error';
+    message: string;
+    folderUrl?: string;
+    liveFileUrl?: string;
+    lastSynced?: string;
+  };
+  cloudSyncStatus?: {
+    status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'error';
+    lastSyncedAt?: string;
+    lastUpdatedBy?: string | null;
+    errorMessage?: string;
+  };
 }
 
 export const LandFormModal: React.FC<LandFormModalProps> = ({
@@ -77,6 +97,8 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
   onLoginGoogle,
   isSyncingSheet = false,
   sheetSyncStatus,
+  driveSyncStatus,
+  cloudSyncStatus,
 }) => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [autoSyncSheet, setAutoSyncSheet] = useState<boolean>(true);
@@ -199,6 +221,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
   const [showSatellitePicker, setShowSatellitePicker] = useState<boolean>(() => !initialData);
   const [pickerTileType, setPickerTileType] = useState<'satellite' | 'street'>('satellite');
   const [gpsLoading, setGpsLoading] = useState<boolean>(false);
+  const [mapsResolving, setMapsResolving] = useState<boolean>(false);
   const pickerMapRef = useRef<HTMLDivElement | null>(null);
   const pickerInstanceRef = useRef<L.Map | null>(null);
   const pickerMarkerRef = useRef<L.Marker | null>(null);
@@ -526,9 +549,38 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
   };
 
   const handleSubParcelUpdate = (id: string, updates: Partial<SubParcel>) => {
+    let enrichedUpdates = { ...updates };
+    if (typeof updates.mapsUrl === 'string') {
+      const parsed = parseCoordinatesFromInput(updates.mapsUrl);
+      if (parsed) {
+        const fixedLat = Number(parsed.lat.toFixed(6));
+        const fixedLng = Number(parsed.lng.toFixed(6));
+        const isPlainCoords = /^-?\d/.test(updates.mapsUrl.trim());
+        enrichedUpdates = {
+          ...enrichedUpdates,
+          mapsUrl: isPlainCoords ? buildGoogleMapsUrl(fixedLat, fixedLng) : updates.mapsUrl,
+          latitude: fixedLat,
+          longitude: fixedLng,
+        };
+      } else if (isShortGoogleMapsUrl(updates.mapsUrl)) {
+        const targetUrl = updates.mapsUrl;
+        resolveGoogleMapsInput(targetUrl).then((resolved) => {
+          if (!resolved) return;
+          setFormData((prev) => ({
+            ...prev,
+            subParcels: (prev.subParcels || []).map((item) =>
+              item.id === id && item.mapsUrl === targetUrl
+                ? { ...item, latitude: resolved.lat, longitude: resolved.lng }
+                : item
+            ),
+          }));
+        });
+      }
+    }
+
     const updated = (formData.subParcels || []).map((sp) => {
       if (sp.id === id) {
-        const next = { ...sp, ...updates };
+        const next = { ...sp, ...enrichedUpdates };
         const totalSqWah = (Number(next.rai) || 0) * 400 + (Number(next.ngan) || 0) * 100 + (Number(next.sqWah) || 0);
         return { ...next, totalSqWah };
       }
@@ -659,7 +711,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
         ? buildGoogleMapsUrl(Number(formData.latitude), Number(formData.longitude))
         : (formData.mapsUrl || '');
 
-    const finalPlot: LandPlot = {
+    const finalPlot: LandPlot = hydratePlotCoordinates({
       ...(formData as LandPlot),
       id: formData.id || `plot-${Date.now()}`,
       orderNumber: Number(formData.orderNumber) || nextOrderNumber,
@@ -671,7 +723,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
       annualLandTax: liveTaxResult.annualTax,
       activityLog: currentLogs,
       updatedAt: new Date().toISOString(),
-    };
+    });
 
     onSave(finalPlot);
   };
@@ -718,32 +770,43 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
             </div>
           )}
 
-          {/* Google Sheets Auto-Sync Notification Card */}
+          {/* Firebase + Google Drive & Sheets Auto-Sync Notification Card */}
           <div className="p-3.5 rounded-xl bg-slate-800/80 border border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-start sm:items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-500/20">
                 <FileSpreadsheet className="w-4 h-4" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-slate-200">
-                    {isGoogleAuthed ? 'Google Sheets Auto-Sync: พร้อมใช้งาน' : 'บันทึกเข้าสู่ Google Sheets อัตโนมัติ'}
+                    อัปเดตข้อมูลเข้า Google Drive &amp; Firebase ทันทีเมื่อกดบันทึก
                   </span>
                   {isGoogleAuthed && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-mono text-[10px] font-semibold border border-emerald-500/30">
-                      <CheckCircle2 className="w-3 h-3" /> เชื่อมต่อแล้ว
+                      <CheckCircle2 className="w-3 h-3" /> {cloudSyncStatus?.status === 'synced' ? 'Firebase Live' : 'เชื่อมต่อ Google แล้ว'}
                     </span>
                   )}
                 </div>
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   {isGoogleAuthed
-                    ? 'เมื่อกดยืนยันบันทึก ระบบจะจัดเก็บข้อมูลลงตารางในระบบ และอัพเดตเข้าตาราง Google Sheets ของคุณทันที'
-                    : 'เข้าสู่ระบบ Google เพื่อให้อัพเดตข้อมูลเข้า Google Sheets แบบเรียลไทม์เมื่อมีการเพิ่มหรือแก้ไขแปลง'}
+                    ? 'เมื่อกดปุ่มบันทึก ระบบจะให้ยืนยันและอัปเดตข้อมูลล่าสุดเข้า Google Drive (Land_Portfolio_Live_Sync.json + โฟลเดอร์แปลง), Firebase Firestore และ Google Sheets ทันที'
+                    : 'กดบันทึกแล้วระบบจะให้เชื่อมต่อบัญชี Google เพื่ออัปเดตเข้า Google Drive และ Firebase Firestore ได้ทันที'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {driveSyncStatus?.folderUrl && (
+                <a
+                  href={driveSyncStatus.folderUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/30 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>เปิด Drive</span>
+                </a>
+              )}
               {isGoogleAuthed && googleSheetId && (
                 <a
                   href={`https://docs.google.com/spreadsheets/d/${googleSheetId}`}
@@ -869,11 +932,18 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
               </div>
 
               <div className="sm:col-span-8">
-                <label className="block text-xs text-slate-400 mb-1">ลิงก์ตำแหน่ง Google Maps หรือวางพิกัด (เช่น 15.6835, 100.2285)</label>
+                <label className="block text-xs text-slate-400 mb-1 flex items-center justify-between gap-2">
+                  <span>ลิงก์ตำแหน่ง Google Maps หรือวางพิกัด (เช่น 15.6835, 100.2285)</span>
+                  {mapsResolving && (
+                    <span className="text-[11px] text-cyan-400 flex items-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" /> กำลังดึงพิกัดอัตโนมัติ...
+                    </span>
+                  )}
+                </label>
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="https://maps.google.com/?q=15.6835,100.2285 หรือ 15.6835, 100.2285"
+                    placeholder="https://maps.app.goo.gl/... หรือ https://maps.google.com/?q=15.6835,100.2285"
                     value={formData.mapsUrl || ''}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -882,14 +952,36 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                         const fixedLat = Number(parsed.lat.toFixed(6));
                         const fixedLng = Number(parsed.lng.toFixed(6));
                         const isPlainCoords = /^-?\d/.test(val.trim());
+                        setMapsResolving(false);
                         setFormData({
                           ...formData,
                           mapsUrl: isPlainCoords ? buildGoogleMapsUrl(fixedLat, fixedLng) : val,
                           latitude: fixedLat,
                           longitude: fixedLng,
                         });
+                        if (pickerInstanceRef.current) {
+                          pickerInstanceRef.current.flyTo([fixedLat, fixedLng], 16, { duration: 0.7 });
+                        }
                       } else {
                         setFormData({ ...formData, mapsUrl: val });
+                        if (isShortGoogleMapsUrl(val)) {
+                          setMapsResolving(true);
+                          const snapshot = val;
+                          resolveGoogleMapsInput(snapshot).then((resolved) => {
+                            setMapsResolving(false);
+                            if (!resolved) return;
+                            setFormData((prev) =>
+                              prev.mapsUrl === snapshot
+                                ? { ...prev, latitude: resolved.lat, longitude: resolved.lng }
+                                : prev
+                            );
+                            if (pickerInstanceRef.current) {
+                              pickerInstanceRef.current.flyTo([resolved.lat, resolved.lng], 16, { duration: 0.7 });
+                            }
+                          });
+                        } else {
+                          setMapsResolving(false);
+                        }
                       }
                     }}
                     className="flex-1 px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-emerald-500 text-xs font-mono"
@@ -2117,7 +2209,7 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
                 className="px-4 sm:px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-emerald-600/30 flex items-center gap-2 transition-all cursor-pointer"
               >
                 <Save className="w-4 h-4" />
-                {initialData ? 'บันทึกการแก้ไข' : 'บันทึกข้อมูลแปลงที่ดิน'}
+                {initialData ? 'บันทึกการแก้ไข (Drive + Firebase)' : 'บันทึกข้อมูลแปลง (Drive + Firebase)'}
               </button>
             </div>
           </div>

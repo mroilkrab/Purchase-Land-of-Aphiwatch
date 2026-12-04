@@ -1,3 +1,5 @@
+import type { LandPlot } from '../types/land';
+
 export const REALTIME_SYNC_CHANNEL = 'land_portfolio_realtime_sync_v1';
 export const REALTIME_SYNC_EVENT = 'land-portfolio-realtime-sync';
 
@@ -98,12 +100,40 @@ export const subscribeRealtimeSync = (
   };
 };
 
+const isValidCoord = (lat: number, lng: number) =>
+  Number.isFinite(lat) &&
+  Number.isFinite(lng) &&
+  lat >= -90 &&
+  lat <= 90 &&
+  lng >= -180 &&
+  lng <= 180 &&
+  !(lat === 0 && lng === 0);
+
 /**
- * Extracts latitude/longitude from Google Maps URLs or plain "lat, lng" strings.
+ * Converts DMS coordinates (e.g. 15°41'00.6"N 100°13'42.6"E) into decimal degrees.
+ */
+const parseDmsPair = (input: string): { lat: number; lng: number } | null => {
+  const dmsRegex =
+    /(\d{1,3})\s*[°º]\s*(\d{1,2})\s*[′']\s*(\d{1,2}(?:\.\d+)?)\s*[″"]?\s*([NS])\s*[,\s]+(\d{1,3})\s*[°º]\s*(\d{1,2})\s*[′']\s*(\d{1,2}(?:\.\d+)?)\s*[″"]?\s*([EW])/i;
+  const m = input.match(dmsRegex);
+  if (!m) return null;
+
+  const latDeg = parseFloat(m[1]) + parseFloat(m[2]) / 60 + parseFloat(m[3]) / 3600;
+  const lngDeg = parseFloat(m[5]) + parseFloat(m[6]) / 60 + parseFloat(m[7]) / 3600;
+  const lat = m[4].toUpperCase() === 'S' ? -latDeg : latDeg;
+  const lng = m[8].toUpperCase() === 'W' ? -lngDeg : lngDeg;
+
+  return isValidCoord(lat, lng) ? { lat, lng } : null;
+};
+
+/**
+ * Extracts latitude/longitude from Google Maps URLs or plain "lat, lng" / DMS strings.
  * Supports:
+ * - !3d15.6835!4d100.2285 and !2d100.2285!3d15.6835 / !4d100.2285!3d15.6835
  * - @15.6835,100.2285
- * - ?q=15.6835,100.2285 / &ll=15.6835,100.2285 / ?daddr=15.6835,100.2285 / &center=...
- * - !3d15.6835!4d100.2285
+ * - ?q= / &ll= / ?daddr= / &saddr= / &center= / &destination= / &query= (including %2C)
+ * - /maps/search/15.6835,100.2285 or /maps/place/15.6835,100.2285
+ * - DMS "15°41'00.6\"N 100°13'42.6\"E"
  * - Plain "15.6835, 100.2285" or "15.6835 100.2285"
  */
 export const parseCoordinatesFromInput = (
@@ -113,34 +143,35 @@ export const parseCoordinatesFromInput = (
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  const isValidCoord = (lat: number, lng: number) =>
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lng >= -180 &&
-    lng <= 180 &&
-    !(lat === 0 && lng === 0);
+  const normalized = trimmed.replace(/%2C/gi, ',').replace(/%40/gi, '@');
 
-  // 1. Google Maps data param (!3dLAT!4dLNG)
-  const dataMatch = trimmed.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+  // 1. Google Maps exact pin data param (!3dLAT!4dLNG)
+  const dataMatch = normalized.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
   if (dataMatch) {
     const lat = parseFloat(dataMatch[1]);
     const lng = parseFloat(dataMatch[2]);
     if (isValidCoord(lat, lng)) return { lat, lng };
   }
 
+  // 1b. Alternate order (!2dLNG!3dLAT or !4dLNG!3dLAT)
+  const altDataMatch = normalized.match(/!(?:2|4)d(-?\d+(?:\.\d+)?)!3d(-?\d+(?:\.\d+)?)/);
+  if (altDataMatch) {
+    const lng = parseFloat(altDataMatch[1]);
+    const lat = parseFloat(altDataMatch[2]);
+    if (isValidCoord(lat, lng)) return { lat, lng };
+  }
+
   // 2. @lat,lng in URL path
-  const atMatch = trimmed.match(/@(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+  const atMatch = normalized.match(/@(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
   if (atMatch) {
     const lat = parseFloat(atMatch[1]);
     const lng = parseFloat(atMatch[2]);
     if (isValidCoord(lat, lng)) return { lat, lng };
   }
 
-  // 3. Query parameter q= / ll= / daddr= / center=
-  const queryMatch = trimmed.match(
-    /[?&](?:q|ll|daddr|saddr|center)=(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i
+  // 3. Query parameter q= / ll= / daddr= / center= / destination= / sll= / query=
+  const queryMatch = normalized.match(
+    /[?&](?:q|ll|daddr|saddr|center|sll|destination|origin|viewpoint|query)=(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i
   );
   if (queryMatch) {
     const lat = parseFloat(queryMatch[1]);
@@ -148,8 +179,22 @@ export const parseCoordinatesFromInput = (
     if (isValidCoord(lat, lng)) return { lat, lng };
   }
 
-  // 4. Plain coordinate pair "15.6835, 100.2285" or "15.6835 100.2285"
-  const plainMatch = trimmed.match(
+  // 4. /maps/search/lat,lng or /maps/place/lat,lng
+  const pathCoordMatch = normalized.match(
+    /\/maps\/(?:search|place)\/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i
+  );
+  if (pathCoordMatch) {
+    const lat = parseFloat(pathCoordMatch[1]);
+    const lng = parseFloat(pathCoordMatch[2]);
+    if (isValidCoord(lat, lng)) return { lat, lng };
+  }
+
+  // 5. DMS format "15°41'00.6\"N 100°13'42.6\"E"
+  const dms = parseDmsPair(normalized);
+  if (dms) return dms;
+
+  // 6. Plain coordinate pair "15.6835, 100.2285" or "15.6835 100.2285"
+  const plainMatch = normalized.match(
     /^(-?\d{1,2}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)$/
   );
   if (plainMatch) {
@@ -162,10 +207,180 @@ export const parseCoordinatesFromInput = (
 };
 
 /**
+ * Checks whether the given string looks like a Google Maps link that may require server-side redirect expansion.
+ */
+export const isShortGoogleMapsUrl = (input?: string | null): boolean => {
+  if (!input) return false;
+  const trimmed = input.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    return (
+      host === 'maps.app.goo.gl' ||
+      (host === 'goo.gl' && u.pathname.startsWith('/maps')) ||
+      host === 'g.page' ||
+      ((host.includes('google.com') || host.includes('google.co.th')) &&
+        u.pathname.startsWith('/maps') &&
+        !parseCoordinatesFromInput(trimmed))
+    );
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Resolves coordinates from any Google Maps URL or coordinate string,
+ * expanding short links (maps.app.goo.gl / goo.gl/maps) automatically via /api/resolve-maps-url.
+ */
+export const resolveGoogleMapsInput = async (
+  input?: string | null
+): Promise<{
+  lat: number;
+  lng: number;
+  resolvedUrl?: string;
+  source: 'direct' | 'expanded';
+} | null> => {
+  const direct = parseCoordinatesFromInput(input);
+  if (direct) {
+    return {
+      lat: Number(direct.lat.toFixed(6)),
+      lng: Number(direct.lng.toFixed(6)),
+      source: 'direct',
+    };
+  }
+
+  if (!input || !isShortGoogleMapsUrl(input)) {
+    return null;
+  }
+
+  try {
+    const res = await fetch(
+      `/api/resolve-maps-url?url=${encodeURIComponent(input.trim())}`,
+      { method: 'GET', cache: 'no-store' }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (
+      data?.success &&
+      typeof data.lat === 'number' &&
+      typeof data.lng === 'number' &&
+      isValidCoord(data.lat, data.lng)
+    ) {
+      return {
+        lat: Number(data.lat.toFixed(6)),
+        lng: Number(data.lng.toFixed(6)),
+        resolvedUrl: typeof data.resolvedUrl === 'string' ? data.resolvedUrl : undefined,
+        source: 'expanded',
+      };
+    }
+  } catch {
+    // Graceful fallback when offline or blocked
+  }
+
+  return null;
+};
+
+/**
  * Generates a direct clickable Google Maps link from lat/lng.
  */
 export const buildGoogleMapsUrl = (lat: number, lng: number): string => {
   return `https://www.google.com/maps?q=${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}`;
+};
+
+/**
+ * Automatically populates missing latitude/longitude (or mapsUrl) on a plot and its sub-parcels
+ * whenever a parseable Google Maps link or coordinate string is already present.
+ */
+export const hydratePlotCoordinates = (plot: LandPlot): LandPlot => {
+  let changed = false;
+
+  let nextSubParcels = plot.subParcels;
+  if (Array.isArray(plot.subParcels) && plot.subParcels.length > 0) {
+    let subChanged = false;
+    const mappedSubs = plot.subParcels.map((sp) => {
+      const hasValidSubCoords =
+        typeof sp.latitude === 'number' &&
+        typeof sp.longitude === 'number' &&
+        !isNaN(sp.latitude) &&
+        !isNaN(sp.longitude);
+
+      if (!hasValidSubCoords && sp.mapsUrl) {
+        const parsed = parseCoordinatesFromInput(sp.mapsUrl);
+        if (parsed) {
+          subChanged = true;
+          return {
+            ...sp,
+            latitude: Number(parsed.lat.toFixed(6)),
+            longitude: Number(parsed.lng.toFixed(6)),
+          };
+        }
+      } else if (hasValidSubCoords && !sp.mapsUrl?.trim()) {
+        subChanged = true;
+        return {
+          ...sp,
+          mapsUrl: buildGoogleMapsUrl(Number(sp.latitude), Number(sp.longitude)),
+        };
+      }
+      return sp;
+    });
+
+    if (subChanged) {
+      nextSubParcels = mappedSubs;
+      changed = true;
+    }
+  }
+
+  const hasValidMainCoords =
+    typeof plot.latitude === 'number' &&
+    typeof plot.longitude === 'number' &&
+    !isNaN(plot.latitude) &&
+    !isNaN(plot.longitude);
+
+  let nextLat = plot.latitude;
+  let nextLng = plot.longitude;
+  let nextMapsUrl = plot.mapsUrl;
+
+  if (!hasValidMainCoords) {
+    if (plot.mapsUrl) {
+      const parsed = parseCoordinatesFromInput(plot.mapsUrl);
+      if (parsed) {
+        nextLat = Number(parsed.lat.toFixed(6));
+        nextLng = Number(parsed.lng.toFixed(6));
+        changed = true;
+      }
+    }
+
+    if ((nextLat === undefined || nextLng === undefined) && nextSubParcels?.length) {
+      const pinnedSub = nextSubParcels.find(
+        (sp) =>
+          typeof sp.latitude === 'number' &&
+          typeof sp.longitude === 'number' &&
+          !isNaN(sp.latitude) &&
+          !isNaN(sp.longitude)
+      );
+      if (pinnedSub) {
+        nextLat = pinnedSub.latitude;
+        nextLng = pinnedSub.longitude;
+        if (!nextMapsUrl?.trim() && pinnedSub.mapsUrl) {
+          nextMapsUrl = pinnedSub.mapsUrl;
+        }
+        changed = true;
+      }
+    }
+  } else if (!plot.mapsUrl?.trim()) {
+    nextMapsUrl = buildGoogleMapsUrl(Number(plot.latitude), Number(plot.longitude));
+    changed = true;
+  }
+
+  if (!changed) return plot;
+  return {
+    ...plot,
+    latitude: nextLat,
+    longitude: nextLng,
+    mapsUrl: nextMapsUrl,
+    subParcels: nextSubParcels,
+  };
 };
 
 const PROVINCE_COORDS_MAP: Array<[string[], [number, number]]> = [

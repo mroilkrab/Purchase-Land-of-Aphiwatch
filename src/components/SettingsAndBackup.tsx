@@ -63,6 +63,7 @@ import { exportToJsonFile, exportToCsvFile, formatCurrency, formatThaiArea } fro
 import { parseCsvToPlots, getSampleCsvTemplate, CsvParseResult } from '../services/csvImporter';
 import { 
   ensureDriveFolder, 
+  syncPortfolioUpdateToGoogleDrive,
   uploadJsonSnapshotToDrive, 
   listDriveFolderFiles, 
   DriveFileItem 
@@ -280,7 +281,9 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
   // Google Drive state
   const [driveFolderId, setDriveFolderId] = useState<string | null>(null);
   const [driveSyncing, setDriveSyncing] = useState(false);
+  const [showDriveBackupConfirm, setShowDriveBackupConfirm] = useState(false);
   const [driveSuccessMsg, setDriveSuccessMsg] = useState<string | null>(null);
+  const [driveSuccessUrl, setDriveSuccessUrl] = useState<string | null>(null);
   const [driveError, setDriveError] = useState<string | null>(null);
   const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
 
@@ -318,56 +321,75 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
     setTimeout(() => setSaveSettingsSuccess(false), 2500);
   };
 
-  // Google Drive Backup
-  const handleBackupToGoogleDrive = async () => {
+  // Google Drive Backup (explicitly confirmed before creating/overwriting Drive files)
+  const handleBackupToGoogleDrive = () => {
+    setShowDriveBackupConfirm(true);
+  };
+
+  const executeConfirmedBackupToGoogleDrive = async () => {
+    setShowDriveBackupConfirm(false);
     try {
       setDriveSyncing(true);
       setDriveError(null);
       setDriveSuccessMsg(null);
+      setDriveSuccessUrl(null);
 
-      let token = await getAccessToken();
-      if (!token) {
-        // Automatically prompt Google login popup so user does not need to manually click login first
+      let token = await getSheetsAccessToken();
+      if (!token || !hasGrantedSheetsScope()) {
         try {
-          const authRes = await googleSignIn();
+          const authRes = await googleSignIn({ requestSheetsScope: true });
           if (authRes?.accessToken) {
             token = authRes.accessToken;
           } else {
-            setDriveError('กรุณากดยินยอมเข้าสู่ระบบ Google ในหน้าต่างป๊อปอัปเพื่ออนุญาตให้สำรองไฟล์ลง Google Drive');
+            setDriveError('กรุณากดยินยอมเข้าสู่ระบบ Google และอนุญาตสิทธิ์ Google Drive เพื่ออัปเดตไฟล์');
             setDriveSyncing(false);
             return;
           }
         } catch (signInErr: any) {
           console.warn('Google sign-in popup error:', signInErr);
-          setDriveError('กรุณาเปิดหน้าต่างป๊อปอัป (Allow Pop-up) และเข้าสู่ระบบ Google เพื่อเปิดสิทธิ์การซิงค์ Drive');
+          setDriveError('กรุณาอนุญาตป๊อปอัป (Allow Pop-up) และเข้าสู่ระบบ Google เพื่อเปิดสิทธิ์ซิงค์ Google Drive');
           setDriveSyncing(false);
           return;
         }
       }
 
-      let folderId: string | null = null;
+      const runBackup = async (tok: string) => {
+        const liveRes = await syncPortfolioUpdateToGoogleDrive(tok, {
+          plots,
+          settings: formData,
+          actionLabel: 'สำรองข้อมูลจากหน้าตั้งค่า & Hybrid Cloud',
+        });
+        const folderId = liveRes.folderId || (await ensureDriveFolder(tok, 'Land_Portfolio_Manager'));
+        const snapRes = await uploadJsonSnapshotToDrive(tok, folderId, plots, formData);
+        return { liveRes, folderId, snapRes };
+      };
+
+      let backupOut;
       try {
-        folderId = await ensureDriveFolder(token, 'Land_Portfolio_Manager');
-        setDriveFolderId(folderId);
-      } catch (fErr: any) {
-        if (fErr.message?.includes('เซสชัน Google หมดอายุ')) {
-          // Token expired, re-sign in
-          const authRes = await googleSignIn();
-          if (authRes?.accessToken) {
-            token = authRes.accessToken;
-            folderId = await ensureDriveFolder(token, 'Land_Portfolio_Manager');
-            setDriveFolderId(folderId);
-          } else {
-            throw fErr;
-          }
+        backupOut = await runBackup(token);
+      } catch (err: any) {
+        if (err?.message?.includes('เซสชัน Google หมดอายุ') || isInsufficientScopesError(err)) {
+          const reAuth = await googleSignIn({ requestSheetsScope: true });
+          if (!reAuth?.accessToken) throw err;
+          token = reAuth.accessToken;
+          backupOut = await runBackup(token);
+        } else {
+          throw err;
         }
       }
 
-      const res = await uploadJsonSnapshotToDrive(token, folderId, plots, formData);
-      setDriveSuccessMsg(`สำรองไฟล์ขึ้น Google Drive สำเร็จ: ${res.fileName} (จัดเก็บใน ${folderId ? 'โฟลเดอร์ Land_Portfolio_Manager' : 'ไดรฟ์ของฉัน (My Drive)'})`);
+      setDriveFolderId(backupOut.folderId);
+      setDriveSuccessUrl(backupOut.liveRes.folderWebViewLink || backupOut.liveRes.liveFileWebViewLink || null);
+      setDriveSuccessMsg(
+        `อัปเดต ${backupOut.liveRes.liveFileName} และสำรอง ${backupOut.snapRes.fileName} ขึ้น Google Drive สำเร็จ!`
+      );
+
+      if (user) {
+        syncToFirestore(SHARED_PORTFOLIO_DOC_ID, plots, formData).catch(() => {});
+      }
 
       // Refresh list
-      const files = await listDriveFolderFiles(token, folderId);
+      const files = await listDriveFolderFiles(token, backupOut.folderId);
       setDriveFiles(files);
     } catch (err: any) {
       console.error('Drive backup error:', err);
@@ -1585,19 +1607,55 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
               >
                 {driveSyncing ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin" /> กำลังอัปโหลดไปยัง Google Drive...
+                    <RefreshCw className="w-4 h-4 animate-spin" /> กำลังอัปเดตไปยัง Google Drive...
                   </>
                 ) : (
                   <>
-                    <Upload className="w-4 h-4" /> สำรองข้อมูลลง Google Drive ทันที
+                    <Upload className="w-4 h-4" /> อัปเดต &amp; สำรองข้อมูลลง Google Drive ทันที
                   </>
                 )}
               </button>
 
+              {showDriveBackupConfirm && (
+                <div className="p-3 rounded-xl bg-blue-950/50 border border-blue-500/40 space-y-2 text-xs mt-2">
+                  <div className="font-semibold text-blue-100">
+                    ยืนยันเขียนทับ/อัปเดต Land_Portfolio_Live_Sync.json และสร้างไฟล์ Snapshot ใน Google Drive?
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={executeConfirmedBackupToGoogleDrive}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+                    >
+                      ยืนยันอัปเดต Google Drive + Firebase
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDriveBackupConfirm(false)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {driveSuccessMsg && (
-                <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 mt-2">
-                  <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-                  <span>{driveSuccessMsg}</span>
+                <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex flex-wrap items-center justify-between gap-2 mt-2">
+                  <div className="flex items-center gap-2">
+                    <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                    <span>{driveSuccessMsg}</span>
+                  </div>
+                  {driveSuccessUrl && (
+                    <a
+                      href={driveSuccessUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-300 hover:underline font-semibold inline-flex items-center gap-1"
+                    >
+                      เปิด Google Drive <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
               )}
 
@@ -1616,8 +1674,8 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
                       onClick={async () => {
                         setDriveError(null);
                         try {
-                          await googleSignIn();
-                          handleBackupToGoogleDrive();
+                          await googleSignIn({ requestSheetsScope: true });
+                          setShowDriveBackupConfirm(true);
                         } catch (e: any) {
                           setDriveError(e.message || 'การเข้าสู่ระบบ Google ถูกยกเลิก');
                         }

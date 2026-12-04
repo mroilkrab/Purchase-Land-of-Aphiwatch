@@ -1,7 +1,7 @@
 import { LandPlot, PortfolioSettings, KPIStats } from '../types/land';
 import { INITIAL_LAND_PLOTS, DEFAULT_SETTINGS } from '../data/defaultLandData';
 import { formatCondoSummaryForExport } from '../utils/condo';
-import { broadcastPortfolioSync } from '../utils/realtimeSync';
+import { broadcastPortfolioSync, hydratePlotCoordinates } from '../utils/realtimeSync';
 import { 
   savePlotsToIndexedDB, 
   loadPlotsFromIndexedDB, 
@@ -57,12 +57,12 @@ export const loadPlotsFromStorage = (): LandPlot[] => {
       }
       return parsed.map((p: LandPlot) => {
         const match = INITIAL_LAND_PLOTS.find((d) => d.id === p.id || d.orderNumber === p.orderNumber);
-        return {
+        return hydratePlotCoordinates({
           ...p,
           latitude: p.latitude ?? match?.latitude,
           longitude: p.longitude ?? match?.longitude,
           activityLog: p.activityLog && p.activityLog.length > 0 ? p.activityLog : match?.activityLog,
-        };
+        });
       });
     }
     return INITIAL_LAND_PLOTS;

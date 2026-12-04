@@ -134,24 +134,10 @@ sheetsGoogleProvider.setCustomParameters({
   prompt: 'consent',
 });
 
-const TOKEN_STORAGE_KEY = 'google_oauth_access_token_v1';
-const SHEETS_TOKEN_STORAGE_KEY = 'google_oauth_sheets_token_v1';
-
-let cachedAccessToken: string | null = (() => {
-  try {
-    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY) || null;
-  } catch (e) {
-    return null;
-  }
-})();
-
-let cachedSheetsAccessToken: string | null = (() => {
-  try {
-    return sessionStorage.getItem(SHEETS_TOKEN_STORAGE_KEY) || localStorage.getItem(SHEETS_TOKEN_STORAGE_KEY) || null;
-  } catch (e) {
-    return null;
-  }
-})();
+// In-memory OAuth access token caching ONLY (cleared on sign-out or page reload)
+let isSigningInFlow = false;
+let cachedAccessToken: string | null = null;
+let cachedSheetsAccessToken: string | null = null;
 
 export interface GoogleAuthErrorInfo {
   code: string;
@@ -277,23 +263,15 @@ export const googleSignIn = async (
   options?: { requestSheetsScope?: boolean }
 ): Promise<{ user: User; accessToken: string | null } | null> => {
   try {
+    isSigningInFlow = true;
     const targetProvider = options?.requestSheetsScope ? sheetsGoogleProvider : baseGoogleProvider;
     const result = await signInWithPopup(auth, targetProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
 
     if (credential?.accessToken) {
       cachedAccessToken = credential.accessToken;
-      try {
-        sessionStorage.setItem(TOKEN_STORAGE_KEY, credential.accessToken);
-        localStorage.setItem(TOKEN_STORAGE_KEY, credential.accessToken);
-      } catch (e) {}
-
       if (options?.requestSheetsScope) {
         cachedSheetsAccessToken = credential.accessToken;
-        try {
-          sessionStorage.setItem(SHEETS_TOKEN_STORAGE_KEY, credential.accessToken);
-          localStorage.setItem(SHEETS_TOKEN_STORAGE_KEY, credential.accessToken);
-        } catch (e) {}
       }
     }
 
@@ -303,6 +281,8 @@ export const googleSignIn = async (
     error.authErrorInfo = errorInfo;
     console.error('Google Sign in error:', errorInfo);
     throw error;
+  } finally {
+    isSigningInFlow = false;
   }
 };
 
@@ -311,10 +291,12 @@ export const connectGoogleSheetsScope = async (): Promise<string | null> => {
     const res = await googleSignIn({ requestSheetsScope: true });
     return res?.accessToken || null;
   } catch (error: any) {
-    console.error('Connect Google Sheets Scope error:', error);
+    console.error('Connect Google Sheets/Drive Scope error:', error);
     throw error;
   }
 };
+
+export const connectGoogleDriveScope = connectGoogleSheetsScope;
 
 export const initAuth = (
   onLogin: (user: User) => void,
@@ -324,34 +306,22 @@ export const initAuth = (
     if (currentUser) {
       onLogin(currentUser);
     } else {
+      if (!isSigningInFlow) {
+        cachedAccessToken = null;
+        cachedSheetsAccessToken = null;
+      }
       onLogout();
     }
   });
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  if (cachedAccessToken) return cachedAccessToken;
-  try {
-    const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY);
-    if (stored) {
-      cachedAccessToken = stored;
-      return stored;
-    }
-  } catch (e) {}
-  return null;
+  return cachedAccessToken;
 };
 
 export const getSheetsAccessToken = async (forcePrompt = false): Promise<string | null> => {
-  if (!forcePrompt) {
-    if (cachedSheetsAccessToken) return cachedSheetsAccessToken;
-    try {
-      const stored =
-        sessionStorage.getItem(SHEETS_TOKEN_STORAGE_KEY) || localStorage.getItem(SHEETS_TOKEN_STORAGE_KEY);
-      if (stored) {
-        cachedSheetsAccessToken = stored;
-        return stored;
-      }
-    } catch (e) {}
+  if (!forcePrompt && cachedSheetsAccessToken) {
+    return cachedSheetsAccessToken;
   }
 
   if (forcePrompt) {
@@ -359,18 +329,16 @@ export const getSheetsAccessToken = async (forcePrompt = false): Promise<string 
     return token;
   }
 
-  return getAccessToken();
+  return cachedAccessToken;
 };
 
 export const hasGrantedSheetsScope = (): boolean => {
-  if (cachedSheetsAccessToken) return true;
-  try {
-    return !!(
-      sessionStorage.getItem(SHEETS_TOKEN_STORAGE_KEY) || localStorage.getItem(SHEETS_TOKEN_STORAGE_KEY)
-    );
-  } catch (e) {
-    return false;
-  }
+  return Boolean(cachedSheetsAccessToken);
+};
+
+export const clearCachedOAuthTokens = () => {
+  cachedAccessToken = null;
+  cachedSheetsAccessToken = null;
 };
 
 export const isInsufficientScopesError = (error: any): boolean => {
@@ -388,12 +356,6 @@ export const logoutGoogle = async () => {
   await signOut(auth);
   cachedAccessToken = null;
   cachedSheetsAccessToken = null;
-  try {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    sessionStorage.removeItem(SHEETS_TOKEN_STORAGE_KEY);
-    localStorage.removeItem(SHEETS_TOKEN_STORAGE_KEY);
-  } catch (e) {}
 };
 
 // Strips undefined recursively because Firestore rejects `undefined` property values

@@ -38,7 +38,10 @@ import {
   Check,
   Key,
   Building2,
-  Satellite
+  Satellite,
+  Link2,
+  Navigation,
+  AlertCircle
 } from 'lucide-react';
 
 import { LandPlot, LandStatus, PortfolioSettings } from '../types/land';
@@ -48,6 +51,12 @@ import { LandMapView } from './LandMapView';
 import { getPlotLandTax, TAX_USAGE_CONFIGS } from '../services/landTax';
 import { triggerPrint } from '../utils/print';
 import { isCondoOrJuristicPlot, calculateAnnualCommonFee, formatAreaOrCondo } from '../utils/condo';
+import {
+  parseCoordinatesFromInput,
+  resolveGoogleMapsInput,
+  isShortGoogleMapsUrl,
+  buildGoogleMapsUrl,
+} from '../utils/realtimeSync';
 
 interface LandTableProps {
   plots: LandPlot[];
@@ -55,7 +64,7 @@ interface LandTableProps {
   initialStatusFilter?: string;
   onSelectPlot: (plot: LandPlot) => void;
   onOpenOnMap?: (plot: LandPlot) => void;
-  onUpdatePlot?: (plot: LandPlot) => void;
+  onUpdatePlot?: (plot: LandPlot, options?: { navigateToMap?: boolean }) => void;
   focusedMapPlotId?: string | null;
   mapFocusNonce?: number;
   tableResetNonce?: number;
@@ -160,6 +169,212 @@ export const LandTable: React.FC<LandTableProps> = ({
 
   // State for in-app delete confirmation modal
   const [plotToDelete, setPlotToDelete] = useState<LandPlot | null>(null);
+
+  // Quick Inline Google Maps Link -> Auto-Pin state (available right on Data Table rows & cards)
+  const [quickPinTarget, setQuickPinTarget] = useState<{
+    plot: LandPlot;
+    subParcelId?: string;
+    subParcelDeed?: string;
+  } | null>(null);
+  const [quickMapsInput, setQuickMapsInput] = useState<string>('');
+  const [quickPinPreview, setQuickPinPreview] = useState<{
+    lat: number;
+    lng: number;
+    resolvedUrl?: string;
+    source: 'direct' | 'expanded';
+  } | null>(null);
+  const [isResolvingQuickLink, setIsResolvingQuickLink] = useState<boolean>(false);
+  const [quickPinStatusMsg, setQuickPinStatusMsg] = useState<string | null>(null);
+
+  const openQuickPinEditor = (
+    plot: LandPlot,
+    e?: React.MouseEvent,
+    subParcel?: { id: string; deedNumber: string; mapsUrl?: string; latitude?: number; longitude?: number }
+  ) => {
+    if (e) e.stopPropagation();
+    const initialUrl = subParcel
+      ? subParcel.mapsUrl ||
+        (typeof subParcel.latitude === 'number' && typeof subParcel.longitude === 'number'
+          ? buildGoogleMapsUrl(subParcel.latitude, subParcel.longitude)
+          : '')
+      : plot.mapsUrl ||
+        (typeof plot.latitude === 'number' && typeof plot.longitude === 'number'
+          ? buildGoogleMapsUrl(plot.latitude, plot.longitude)
+          : '');
+
+    setQuickPinTarget({
+      plot,
+      subParcelId: subParcel?.id,
+      subParcelDeed: subParcel?.deedNumber,
+    });
+    setQuickMapsInput(initialUrl);
+    setQuickPinStatusMsg(null);
+
+    const parsed = parseCoordinatesFromInput(initialUrl);
+    if (parsed) {
+      setQuickPinPreview({
+        lat: Number(parsed.lat.toFixed(6)),
+        lng: Number(parsed.lng.toFixed(6)),
+        source: 'direct',
+      });
+    } else if (
+      subParcel &&
+      typeof subParcel.latitude === 'number' &&
+      typeof subParcel.longitude === 'number'
+    ) {
+      setQuickPinPreview({
+        lat: Number(subParcel.latitude.toFixed(6)),
+        lng: Number(subParcel.longitude.toFixed(6)),
+        source: 'direct',
+      });
+    } else if (
+      !subParcel &&
+      typeof plot.latitude === 'number' &&
+      typeof plot.longitude === 'number'
+    ) {
+      setQuickPinPreview({
+        lat: Number(plot.latitude.toFixed(6)),
+        lng: Number(plot.longitude.toFixed(6)),
+        source: 'direct',
+      });
+    } else {
+      setQuickPinPreview(null);
+    }
+  };
+
+  // Live coordinate extraction & auto-expansion for short Google Maps links while typing/pasting
+  useEffect(() => {
+    if (!quickPinTarget) return;
+    const val = quickMapsInput.trim();
+    if (!val) {
+      setQuickPinPreview(null);
+      setQuickPinStatusMsg(null);
+      setIsResolvingQuickLink(false);
+      return;
+    }
+
+    const direct = parseCoordinatesFromInput(val);
+    if (direct) {
+      setQuickPinPreview({
+        lat: Number(direct.lat.toFixed(6)),
+        lng: Number(direct.lng.toFixed(6)),
+        source: 'direct',
+      });
+      setQuickPinStatusMsg(null);
+      setIsResolvingQuickLink(false);
+      return;
+    }
+
+    if (!isShortGoogleMapsUrl(val)) {
+      setQuickPinPreview(null);
+      setQuickPinStatusMsg(
+        /^https?:\/\//i.test(val)
+          ? 'ไม่พบพิกัดในลิงก์นี้โดยตรง กรุณาใช้ลิงก์ที่มี @lat,lng หรือวางพิกัด 15.xxxx, 100.xxxx หรือกดเปิดแผนที่เพื่อจิ้มปักหมุด'
+          : 'กรุณาวางลิงก์ Google Maps (เช่น https://maps.app.goo.gl/...) หรือพิกัด เช่น 15.6835, 100.2285'
+      );
+      setIsResolvingQuickLink(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsResolvingQuickLink(true);
+    setQuickPinStatusMsg('กำลังดึงพิกัดจากลิงก์ Google Maps อัตโนมัติ...');
+
+    const timer = setTimeout(async () => {
+      const resolved = await resolveGoogleMapsInput(val);
+      if (cancelled) return;
+      setIsResolvingQuickLink(false);
+      if (resolved) {
+        setQuickPinPreview(resolved);
+        setQuickPinStatusMsg(null);
+      } else {
+        setQuickPinPreview(null);
+        setQuickPinStatusMsg(
+          'ลิงก์ย่อนี้ไม่มีค่าพิกัดฝังอยู่ หรือยังไม่สามารถขยายลิงก์ได้ — กด "บันทึกและเปิดแผนที่เพื่อจิ้มปักหมุด" ได้ทันที'
+        );
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [quickMapsInput, quickPinTarget]);
+
+  const handleSaveQuickPin = async (openMapAfterSave: boolean) => {
+    if (!quickPinTarget || !onUpdatePlot) return;
+    const raw = quickMapsInput.trim();
+    let resolved = quickPinPreview;
+
+    if (!resolved && raw) {
+      setIsResolvingQuickLink(true);
+      resolved = await resolveGoogleMapsInput(raw);
+      setIsResolvingQuickLink(false);
+    }
+
+    const { plot, subParcelId } = quickPinTarget;
+    const isPlainCoord =
+      raw.length > 0 && !/^https?:\/\//i.test(raw) && resolved !== null;
+    const finalMapsUrl = resolved
+      ? isPlainCoord
+        ? buildGoogleMapsUrl(resolved.lat, resolved.lng)
+        : raw || buildGoogleMapsUrl(resolved.lat, resolved.lng)
+      : raw;
+
+    let updatedPlot: LandPlot;
+
+    if (subParcelId && Array.isArray(plot.subParcels)) {
+      const nextSubs = plot.subParcels.map((sp) => {
+        if (sp.id !== subParcelId) return sp;
+        return {
+          ...sp,
+          mapsUrl: finalMapsUrl,
+          latitude: resolved ? resolved.lat : sp.latitude,
+          longitude: resolved ? resolved.lng : sp.longitude,
+        };
+      });
+      const parentMissingCoords =
+        typeof plot.latitude !== 'number' ||
+        typeof plot.longitude !== 'number' ||
+        isNaN(plot.latitude) ||
+        isNaN(plot.longitude);
+
+      updatedPlot = {
+        ...plot,
+        subParcels: nextSubs,
+        latitude: parentMissingCoords && resolved ? resolved.lat : plot.latitude,
+        longitude: parentMissingCoords && resolved ? resolved.lng : plot.longitude,
+        mapsUrl:
+          parentMissingCoords && !plot.mapsUrl?.trim() && finalMapsUrl
+            ? finalMapsUrl
+            : plot.mapsUrl,
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      updatedPlot = {
+        ...plot,
+        mapsUrl: finalMapsUrl,
+        latitude: resolved ? resolved.lat : raw === '' ? undefined : plot.latitude,
+        longitude: resolved ? resolved.lng : raw === '' ? undefined : plot.longitude,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    onUpdatePlot(updatedPlot, { navigateToMap: openMapAfterSave });
+    setQuickPinTarget(null);
+
+    if (openMapAfterSave) {
+      handleOpenPlotInTableMap(updatedPlot);
+    } else if (resolved) {
+      setPdfToast(
+        `ปักหมุดอัตโนมัติแปลง #${plot.orderNumber} (${resolved.lat.toFixed(5)}, ${resolved.lng.toFixed(5)}) เรียบร้อย`
+      );
+      setTimeout(() => setPdfToast(null), 3500);
+    } else {
+      setPdfToast(`บันทึกลิงก์ Google Maps แปลง #${plot.orderNumber} แล้ว`);
+      setTimeout(() => setPdfToast(null), 3000);
+    }
+  };
 
   // Search & Filters State
   const [searchTerm, setSearchTerm] = useState(initialSearchTerm || '');
@@ -1225,12 +1440,27 @@ export const LandTable: React.FC<LandTableProps> = ({
                     </div>
 
                     {/* Location & Map button */}
-                    <div className="flex items-center justify-between gap-2 text-xs p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80">
                       <div className="flex items-center gap-1.5 text-slate-300 min-w-0 truncate">
                         <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                         <span className="truncate">{plot.subdistrict}, {plot.district}, {plot.province}</span>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex flex-wrap items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        {userRole !== 'viewer' && onUpdatePlot && (
+                          <button
+                            type="button"
+                            onClick={(e) => openQuickPinEditor(plot, e)}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors cursor-pointer ${
+                              typeof plot.latitude === 'number' && typeof plot.longitude === 'number'
+                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                                : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40'
+                            }`}
+                            title="ใส่ลิงก์ Google Maps เพื่อปักหมุดพิกัดลงแผนที่อัตโนมัติ"
+                          >
+                            <Link2 className="w-3 h-3" />
+                            <span>{plot.mapsUrl ? 'แก้ลิงก์ Maps' : 'ใส่ลิงก์ปักหมุด'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleOpenPlotInTableMap(plot)}
@@ -1364,14 +1594,25 @@ export const LandTable: React.FC<LandTableProps> = ({
                         </button>
                         {isExpanded && (
                           <div className="space-y-1 mt-1 pl-2 border-l border-emerald-500/40">
-                            {plot.subParcels!.map((sp, idx) => (
-                              <div key={sp.id} className="flex justify-between items-center text-[10px] text-slate-400 py-0.5">
+                            {plot.subParcels!.map((sp) => (
+                              <div key={sp.id} className="flex justify-between items-center gap-2 text-[10px] text-slate-400 py-0.5">
                                 <span>โฉนด {sp.deedNumber} ({formatThaiArea(sp.rai, sp.ngan, sp.sqWah)})</span>
-                                {sp.mapsUrl && (
-                                  <a href={sp.mapsUrl} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:underline">
-                                    แผนที่
-                                  </a>
-                                )}
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {userRole !== 'viewer' && onUpdatePlot && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => openQuickPinEditor(plot, e, sp)}
+                                      className="text-emerald-400 hover:text-emerald-300 hover:underline cursor-pointer"
+                                    >
+                                      {sp.mapsUrl ? 'แก้ลิงก์' : '+ปักหมุด'}
+                                    </button>
+                                  )}
+                                  {sp.mapsUrl && (
+                                    <a href={sp.mapsUrl} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:underline">
+                                      แผนที่
+                                    </a>
+                                  )}
+                                </div>
                               </div>
                             ))}
                           </div>
@@ -1588,13 +1829,13 @@ export const LandTable: React.FC<LandTableProps> = ({
                             </div>
                           </td>
 
-                          {/* Location + Deed Number + Maps Pill */}
-                          <td className="py-2.5 px-2.5 max-w-[195px]">
+                          {/* Location + Deed Number + Inline Auto-Pin Maps Link */}
+                          <td className="py-2.5 px-2.5 max-w-[215px]">
                             <div className="text-slate-200 text-[11px] truncate">
                               {plot.subdistrict}, {plot.district}
                             </div>
                             <div className="text-[10.5px] text-slate-400 truncate">{plot.province}</div>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex flex-wrap items-center gap-1 mt-1" onClick={(e) => e.stopPropagation()}>
                               <span className="font-mono text-[10px] text-slate-300 bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-700/80">
                                 {plot.condoInfo?.condoDeedNumber
                                   ? `อ.ช.2 ${plot.condoInfo.condoDeedNumber}`
@@ -1603,6 +1844,17 @@ export const LandTable: React.FC<LandTableProps> = ({
                                   <span className="ml-1 text-emerald-400 font-semibold">(+{plot.subParcels?.length})</span>
                                 )}
                               </span>
+                              {typeof plot.latitude === 'number' && typeof plot.longitude === 'number' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPlotInTableMap(plot)}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[10px] font-semibold border border-emerald-500/30 transition-colors cursor-pointer"
+                                  title={`พิกัด ${plot.latitude.toFixed(5)}, ${plot.longitude.toFixed(5)} • คลิกเพื่อดูหมุดบนแผนที่ดาวเทียม`}
+                                >
+                                  <MapPin className="w-2.5 h-2.5 text-emerald-400" />
+                                  หมุดพร้อม
+                                </button>
+                              )}
                               {plot.mapsUrl && (
                                 <a
                                   href={plot.mapsUrl}
@@ -1611,9 +1863,26 @@ export const LandTable: React.FC<LandTableProps> = ({
                                   className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-blue-400 text-[10px] border border-slate-700 transition-colors"
                                   title="เปิด Google Maps ดูตำแหน่งจริง"
                                 >
-                                  <MapPin className="w-2.5 h-2.5 text-rose-400" />
-                                  แผนที่
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                  Maps
                                 </a>
+                              )}
+                              {userRole !== 'viewer' && onUpdatePlot && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => openQuickPinEditor(plot, e)}
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                                    typeof plot.latitude === 'number' && typeof plot.longitude === 'number'
+                                      ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-700'
+                                      : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40 font-semibold'
+                                  }`}
+                                  title="ใส่หรือแก้ไขลิงก์ Google Maps เพื่อปักหมุดลงแผนที่อัตโนมัติ"
+                                >
+                                  <Link2 className="w-2.5 h-2.5" />
+                                  {typeof plot.latitude === 'number' && typeof plot.longitude === 'number'
+                                    ? 'แก้ลิงก์'
+                                    : 'วางลิงก์ปักหมุด'}
+                                </button>
                               )}
                             </div>
                           </td>
@@ -1792,18 +2061,35 @@ export const LandTable: React.FC<LandTableProps> = ({
                                 โฉนดย่อย: {sp.notes || `แปลงย่อยที่ ${idx + 1}`}
                               </td>
                               <td className="py-2 px-2.5 text-[11px]">
-                                <span className="font-mono text-emerald-400 font-semibold mr-2">โฉนด {sp.deedNumber}</span>
-                                {sp.mapsUrl && (
-                                  <a
-                                    href={sp.mapsUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="inline-flex items-center gap-0.5 text-[10px] text-blue-400 hover:underline"
-                                  >
-                                    <ExternalLink className="w-2.5 h-2.5" /> แผนที่
-                                  </a>
-                                )}
+                                <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <span className="font-mono text-emerald-400 font-semibold">โฉนด {sp.deedNumber}</span>
+                                  {typeof sp.latitude === 'number' && typeof sp.longitude === 'number' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9.5px] font-medium">
+                                      📍 ปักหมุดแล้ว
+                                    </span>
+                                  )}
+                                  {sp.mapsUrl && (
+                                    <a
+                                      href={sp.mapsUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-0.5 text-[10px] text-blue-400 hover:underline"
+                                    >
+                                      <ExternalLink className="w-2.5 h-2.5" /> แผนที่
+                                    </a>
+                                  )}
+                                  {userRole !== 'viewer' && onUpdatePlot && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => openQuickPinEditor(plot, e, sp)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-[10px] cursor-pointer"
+                                      title="ใส่ลิงก์ Google Maps ของโฉนดย่อยนี้เพื่อปักหมุดอัตโนมัติ"
+                                    >
+                                      <Link2 className="w-2.5 h-2.5" />
+                                      <span>{sp.mapsUrl ? 'แก้ลิงก์' : 'วางลิงก์ปักหมุด'}</span>
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-2 px-2.5 text-right font-mono text-slate-300 text-[11px] whitespace-nowrap">
                                 <div>{formatThaiArea(sp.rai, sp.ngan, sp.sqWah)}</div>
@@ -1970,6 +2256,138 @@ export const LandTable: React.FC<LandTableProps> = ({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 ยืนยันลบแปลงนี้
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Google Maps Link & Auto-Pin Modal right inside Data Table */}
+      {quickPinTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm no-print"
+          onClick={() => setQuickPinTarget(null)}
+        >
+          <div
+            className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 max-w-lg w-full shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="p-2.5 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                  <MapPin className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                    ปักหมุดอัตโนมัติจากลิงก์ Google Maps
+                  </h3>
+                  <p className="text-xs text-slate-400 truncate">
+                    #{quickPinTarget.plot.orderNumber} {quickPinTarget.plot.title}
+                    {quickPinTarget.subParcelDeed ? ` • โฉนดย่อย ${quickPinTarget.subParcelDeed}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickPinTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-300">
+                วางลิงก์ Google Maps (ลิงก์เต็ม / ลิงก์แชร์ maps.app.goo.gl / หรือค่าพิกัด 15.xxxx, 100.xxxx)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  autoFocus
+                  value={quickMapsInput}
+                  onChange={(e) => setQuickMapsInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveQuickPin(false);
+                    }
+                  }}
+                  placeholder="https://maps.app.goo.gl/... หรือ https://www.google.com/maps/@15.6835,100.2285..."
+                  className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none text-xs text-slate-100 font-mono"
+                />
+                {quickMapsInput.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setQuickMapsInput('')}
+                    className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs border border-slate-700 cursor-pointer"
+                    title="ล้างข้อความ"
+                  >
+                    ล้าง
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Live Coordinate Preview */}
+            {isResolvingQuickLink && (
+              <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-300 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>กำลังดึงพิกัดละติจูด/ลองจิจูดจากลิงก์ Google Maps อัตโนมัติ...</span>
+              </div>
+            )}
+
+            {!isResolvingQuickLink && quickPinPreview && (
+              <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2 text-emerald-300 font-bold">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ตรวจพบพิกัดสำเร็จ — พร้อมปักหมุดลงแผนที่อัตโนมัติ
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-[10px] font-mono">
+                    {quickPinPreview.source === 'expanded' ? 'ขยายจากลิงก์แชร์' : 'พิกัดตรง'}
+                  </span>
+                </div>
+                <div className="font-mono text-[11px] text-slate-200 flex items-center gap-2">
+                  <Navigation className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    Latitude: {quickPinPreview.lat.toFixed(6)}° N , Longitude: {quickPinPreview.lng.toFixed(6)}° E
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {!isResolvingQuickLink && !quickPinPreview && quickPinStatusMsg && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>{quickPinStatusMsg}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setQuickPinTarget(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={isResolvingQuickLink}
+                onClick={() => handleSaveQuickPin(true)}
+                className="px-3.5 py-2 rounded-xl bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/40 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+              >
+                <Satellite className="w-3.5 h-3.5" />
+                <span>{quickPinPreview ? 'บันทึก & ดูหมุดบนแผนที่' : 'บันทึก & เปิดแผนที่จิ้มปักหมุด'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isResolvingQuickLink}
+                onClick={() => handleSaveQuickPin(false)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/25 flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>บันทึก & ปักหมุดทันที</span>
               </button>
             </div>
           </div>

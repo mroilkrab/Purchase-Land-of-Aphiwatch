@@ -1,4 +1,5 @@
 import { LandPlot, LandStatus } from '../types/land';
+import { parseCoordinatesFromInput } from '../utils/realtimeSync';
 
 export interface CsvParseResult {
   plots: LandPlot[];
@@ -88,17 +89,16 @@ function normalizeStatus(val: string): LandStatus {
 }
 
 /**
- * Extract lat/lng from Google Maps link
+ * Extract lat/lng from Google Maps link or coordinate text
  */
 function extractCoords(url: string): { lat?: number; lng?: number } {
   if (!url) return {};
-  const atMatch = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-  if (atMatch) {
-    return { lat: parseFloat(atMatch[1]), lng: parseFloat(atMatch[2]) };
-  }
-  const qMatch = url.match(/[?&]q=(-?\d+\.\d+),(-?\d+\.\d+)/);
-  if (qMatch) {
-    return { lat: parseFloat(qMatch[1]), lng: parseFloat(qMatch[2]) };
+  const parsed = parseCoordinatesFromInput(url);
+  if (parsed) {
+    return {
+      lat: Number(parsed.lat.toFixed(6)),
+      lng: Number(parsed.lng.toFixed(6)),
+    };
   }
   return {};
 }

@@ -11,7 +11,7 @@ import {
   loadPlotsFromIndexedDB,
   loadSettingsFromIndexedDB,
 } from './services/storage';
-import { subscribeRealtimeSync } from './utils/realtimeSync';
+import { subscribeRealtimeSync, hydratePlotCoordinates } from './utils/realtimeSync';
 import {
   parseRouteFromLocation,
   syncRouteToUrl,
@@ -19,6 +19,7 @@ import {
   SettingsSectionTab,
 } from './utils/systemLinks';
 import {
+  auth,
   initAuth,
   googleSignIn,
   logoutGoogle,
@@ -36,6 +37,7 @@ import {
   SHARED_PORTFOLIO_DOC_ID,
 } from './services/firebaseAuth';
 
+import { syncPortfolioUpdateToGoogleDrive } from './services/googleDrive';
 import { createGoogleSheet, updateExistingGoogleSheet } from './services/googleSheets';
 import { LandPlot, PortfolioSettings, AppFontSize } from './types/land';
 import { getUserRole, hasPermission } from './services/rbac';
@@ -50,15 +52,24 @@ import { SettingsAndBackup } from './components/SettingsAndBackup';
 import { LandFormModal } from './components/LandFormModal';
 import { LandDetailModal } from './components/LandDetailModal';
 import { GoogleAuthTroubleshootModal } from './components/GoogleAuthTroubleshootModal';
+import { SaveSyncConfirmModal, PendingSaveSyncRequest } from './components/SaveSyncConfirmModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickActionFab } from './components/QuickActionFab';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, ExternalLink } from 'lucide-react';
 
 export interface CloudRealtimeSyncState {
   status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'error';
   lastSyncedAt?: string;
   lastUpdatedBy?: string | null;
   errorMessage?: string;
+}
+
+export interface DriveSyncStatusState {
+  status: 'idle' | 'syncing' | 'success' | 'error';
+  message: string;
+  folderUrl?: string;
+  liveFileUrl?: string;
+  lastSynced?: string;
 }
 
 export default function App() {
@@ -102,6 +113,18 @@ export default function App() {
   const [cloudSyncState, setCloudSyncState] = useState<CloudRealtimeSyncState>({
     status: 'disconnected',
   });
+  const [driveSyncStatus, setDriveSyncStatus] = useState<DriveSyncStatusState>({
+    status: 'idle',
+    message: settings.googleDriveFolderUrl
+      ? 'เชื่อมต่อ Google Drive แล้ว พร้อมอัปเดตเมื่อกดบันทึก'
+      : 'พร้อมอัปเดตเข้าโฟลเดอร์ Land_Portfolio_Manager ใน Google Drive เมื่อกดบันทึก',
+    folderUrl: settings.googleDriveFolderUrl || undefined,
+  });
+  const [pendingSaveRequest, setPendingSaveRequest] = useState<PendingSaveSyncRequest | null>(null);
+  const [isExecutingSaveSync, setIsExecutingSaveSync] = useState(false);
+  const [saveSyncStepText, setSaveSyncStepText] = useState<string | null>(null);
+  const [saveSyncErrorText, setSaveSyncErrorText] = useState<string | null>(null);
+  const [lastSavedDriveUrl, setLastSavedDriveUrl] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Refs for echo-free real-time Firestore sync
@@ -231,7 +254,58 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Push local mutations to Firestore in real time whenever authenticated
+  // Immediate non-debounced write to Firebase Firestore (used on explicit Save actions)
+  const flushFirestoreSyncNow = useCallback(
+    async (
+      nextPlots: LandPlot[],
+      nextSettings: PortfolioSettings
+    ): Promise<{ ok: boolean; timestamp?: string; errorMessage?: string; notSignedIn?: boolean }> => {
+      const mutationMs = Date.now();
+      lastLocalMutationMsRef.current = mutationMs;
+
+      if (firestoreSyncTimerRef.current) {
+        clearTimeout(firestoreSyncTimerRef.current);
+        firestoreSyncTimerRef.current = null;
+      }
+
+      const activeUser = auth.currentUser || userRef.current;
+      if (!activeUser) {
+        return { ok: false, notSignedIn: true };
+      }
+
+      setCloudSyncState((prev) => ({
+        ...prev,
+        status: 'syncing',
+        errorMessage: undefined,
+      }));
+
+      try {
+        const res = await syncToFirestore(
+          SHARED_PORTFOLIO_DOC_ID,
+          nextPlots,
+          nextSettings,
+          mutationMs
+        );
+        setCloudSyncState({
+          status: 'synced',
+          lastSyncedAt: res.timestamp,
+          lastUpdatedBy: activeUser.email || null,
+        });
+        return { ok: true, timestamp: res.timestamp };
+      } catch (err: any) {
+        const errMessage = err?.message || 'ซิงค์ Firestore แบบเรียลไทม์ไม่สำเร็จ';
+        setCloudSyncState((prev) => ({
+          ...prev,
+          status: 'error',
+          errorMessage: errMessage,
+        }));
+        return { ok: false, errorMessage: errMessage };
+      }
+    },
+    []
+  );
+
+  // Push lightweight local mutations (e.g. theme/font toggle) to Firestore in real time
   const scheduleFirestoreAutoSync = useCallback(
     (nextPlots: LandPlot[], nextSettings: PortfolioSettings) => {
       const mutationMs = Date.now();
@@ -327,7 +401,7 @@ export default function App() {
 
         let didApplyUpdate = false;
 
-        if (payload.plots && payload.plots.length > 0) {
+        if (Array.isArray(payload.plots) && (payload.plots.length > 0 || payload.clientUpdatedAtMs > 0)) {
           const mergedPlots = mergeIncomingFirestorePlots(payload.plots, plotsRef.current);
           setPlots(mergedPlots);
           savePlotsToStorage(mergedPlots, true);
@@ -419,13 +493,19 @@ export default function App() {
     sheetUrl: settings.googleSheetId ? `https://docs.google.com/spreadsheets/d/${settings.googleSheetId}` : undefined,
   });
 
-  const showToast = (msg: string, savedPlotForMap?: LandPlot | null) => {
+  const showToast = (
+    msg: string,
+    savedPlotForMap?: LandPlot | null,
+    driveUrl?: string | null
+  ) => {
     setToastMessage(msg);
     setLastSavedMapPlot(savedPlotForMap || null);
+    setLastSavedDriveUrl(driveUrl || null);
     setTimeout(() => {
       setToastMessage(null);
       setLastSavedMapPlot(null);
-    }, 4500);
+      setLastSavedDriveUrl(null);
+    }, 5500);
   };
 
   const handleOpenPlotOnSatelliteMap = (plot: LandPlot) => {
@@ -496,17 +576,21 @@ export default function App() {
   const syncPlotsToGoogleSheet = async (
     currentPlots: LandPlot[],
     actionLabel: string,
-    explicitToken?: string
-  ) => {
-    if (!settings.googleSheetId && !explicitToken) return;
+    explicitToken?: string,
+    overrideSettings?: PortfolioSettings
+  ): Promise<{ success: boolean; spreadsheetUrl?: string; errorMessage?: string }> => {
+    const activeSettings = overrideSettings || settingsRef.current;
+    if (!activeSettings.googleSheetId && !explicitToken) {
+      return { success: false };
+    }
 
     let token = explicitToken || (await getSheetsAccessToken());
     if (!token) {
       setSheetSyncStatus((prev) => ({
         ...prev,
-        message: 'บันทึกในระบบแล้ว (เข้าสู่ระบบ Google เพื่ออัปเดต Google Sheet อัตโนมัติ)',
+        message: 'บันทึกในระบบแล้ว (เชื่อมต่อสิทธิ์ Google เพื่ออัปเดต Google Sheet อัตโนมัติ)',
       }));
-      return;
+      return { success: false };
     }
 
     try {
@@ -517,12 +601,12 @@ export default function App() {
         message: `กำลังอัปเดต Google Sheet (${actionLabel})...`,
       }));
 
-      let currentSheetId = settings.googleSheetId;
+      let currentSheetId = activeSettings.googleSheetId;
       let spreadsheetUrl = '';
 
       if (currentSheetId) {
         try {
-          const res = await updateExistingGoogleSheet(token, currentSheetId, currentPlots, settings);
+          const res = await updateExistingGoogleSheet(token, currentSheetId, currentPlots, activeSettings);
           spreadsheetUrl = res.spreadsheetUrl;
         } catch (updateErr: any) {
           if (isInsufficientScopesError(updateErr)) {
@@ -535,25 +619,25 @@ export default function App() {
             updateErr.message?.includes('400') ||
             updateErr.message?.includes('Unable to parse range')
           ) {
-            const res = await createGoogleSheet(token, currentPlots, settings);
+            const res = await createGoogleSheet(token, currentPlots, activeSettings);
             currentSheetId = res.spreadsheetId;
             spreadsheetUrl = res.spreadsheetUrl;
-            const newSettings = { ...settings, googleSheetId: currentSheetId };
+            const newSettings = { ...activeSettings, googleSheetId: currentSheetId };
             setSettings(newSettings);
             saveSettingsToStorage(newSettings);
-            scheduleFirestoreAutoSync(currentPlots, newSettings);
+            await flushFirestoreSyncNow(currentPlots, newSettings);
           } else {
             throw updateErr;
           }
         }
       } else {
-        const res = await createGoogleSheet(token, currentPlots, settings);
+        const res = await createGoogleSheet(token, currentPlots, activeSettings);
         currentSheetId = res.spreadsheetId;
         spreadsheetUrl = res.spreadsheetUrl;
-        const newSettings = { ...settings, googleSheetId: currentSheetId };
+        const newSettings = { ...activeSettings, googleSheetId: currentSheetId };
         setSettings(newSettings);
         saveSettingsToStorage(newSettings);
-        scheduleFirestoreAutoSync(currentPlots, newSettings);
+        await flushFirestoreSyncNow(currentPlots, newSettings);
       }
 
       const timeStr = new Date().toLocaleTimeString('th-TH');
@@ -563,7 +647,7 @@ export default function App() {
         sheetUrl: spreadsheetUrl,
         lastSynced: timeStr,
       });
-      showToast(`✅ ${actionLabel} และอัปเดต Google Sheet เรียบร้อยแล้ว!`);
+      return { success: true, spreadsheetUrl };
     } catch (err: any) {
       console.error('Google Sheets sync error:', err);
       const isScopeErr = isInsufficientScopesError(err);
@@ -578,7 +662,7 @@ export default function App() {
           ? '⚠️ ยังไม่ได้รับสิทธิ์ Google Sheets: กรุณากดปุ่ม "เชื่อมต่อสิทธิ์ Google Sheets"'
           : `ไม่สามารถอัปเดต Google Sheet ได้: ${errMsg}`,
       }));
-      showToast(`⚠️ ${actionLabel} ในระบบแล้ว แต่ซิงค์ Google Sheet ไม่สำเร็จ: ${errMsg}`);
+      return { success: false, errorMessage: errMsg };
     } finally {
       setIsSyncingSheet(false);
     }
@@ -606,13 +690,21 @@ export default function App() {
       }
 
       try {
-        await syncPlotsToGoogleSheet(plots, 'ซิงค์ข้อมูลทั้งหมด', token);
+        const res = await syncPlotsToGoogleSheet(plots, 'ซิงค์ข้อมูลทั้งหมด', token);
+        if (res.success) {
+          showToast('✅ อัปเดตข้อมูลทั้งหมดเข้า Google Sheet สำเร็จ!');
+        } else if (res.errorMessage) {
+          showToast(`⚠️ ซิงค์ Google Sheet ไม่สำเร็จ: ${res.errorMessage}`);
+        }
       } catch (err: any) {
         if (isInsufficientScopesError(err)) {
           showToast('🔑 บัญชียังไม่ได้อนุญาตสิทธิ์ Google Sheets: กำลังเปิดหน้าต่างขอสิทธิ์...');
           const authRes = await googleSignIn({ requestSheetsScope: true });
           if (authRes?.accessToken) {
-            await syncPlotsToGoogleSheet(plots, 'ซิงค์ข้อมูลทั้งหมด', authRes.accessToken);
+            const retryRes = await syncPlotsToGoogleSheet(plots, 'ซิงค์ข้อมูลทั้งหมด', authRes.accessToken);
+            if (retryRes.success) {
+              showToast('✅ อัปเดตข้อมูลทั้งหมดเข้า Google Sheet สำเร็จ!');
+            }
           }
         } else {
           throw err;
@@ -700,43 +792,299 @@ export default function App() {
     }
   };
 
-  // Plot operations with RBAC permission enforcement
+  // Plot operations with RBAC permission enforcement + explicit Save Confirmation for Google Drive & Firebase
   const currentUserRole = getUserRole(user, settings);
 
-  const handleSavePlot = (savedPlot: LandPlot) => {
+  const commitLocalAndCloseModals = (req: PendingSaveSyncRequest, finalPlots: LandPlot[], finalSettings: PortfolioSettings) => {
+    setPlots(finalPlots);
+    savePlotsToStorage(finalPlots);
+
+    if (finalSettings !== settingsRef.current) {
+      setSettings(finalSettings);
+      saveSettingsToStorage(finalSettings);
+      setSheetSyncStatus((prev) => ({
+        ...prev,
+        sheetUrl: finalSettings.googleSheetId
+          ? `https://docs.google.com/spreadsheets/d/${finalSettings.googleSheetId}`
+          : undefined,
+      }));
+    }
+
+    if (req.mutatedPlot) {
+      const latestPlot = finalPlots.find((p) => p.id === req.mutatedPlot!.id) || req.mutatedPlot;
+      setFocusedMapPlotId(latestPlot.id);
+      if (req.navigateToMap !== false) {
+        setMapFocusNonce((n) => n + 1);
+      }
+      if (selectedPlotForDetail?.id === latestPlot.id) {
+        setSelectedPlotForDetail(latestPlot);
+      }
+    } else if (req.actionType === 'delete_plot' && selectedPlotForDetail) {
+      const stillExists = finalPlots.some((p) => p.id === selectedPlotForDetail.id);
+      if (!stillExists) {
+        setSelectedPlotForDetail(null);
+      }
+    }
+
+    if (req.closeFormOnComplete) {
+      setIsFormOpen(false);
+      setEditingPlot(null);
+    }
+  };
+
+  const handleConfirmLocalAndFirebaseOnly = async () => {
+    if (!pendingSaveRequest) return;
+    const req = pendingSaveRequest;
+    setIsExecutingSaveSync(true);
+    setSaveSyncErrorText(null);
+    setSaveSyncStepText('กำลังบันทึกข้อมูลในเครื่องและอัปเดต Firebase Firestore...');
+
+    try {
+      commitLocalAndCloseModals(req, req.nextPlots, req.nextSettings);
+
+      if (req.nextSettings.authorizedUsers) {
+        syncPortfolioMembersToFirestore(req.nextSettings.authorizedUsers).catch(() => {});
+      }
+
+      const fbRes = await flushFirestoreSyncNow(req.nextPlots, req.nextSettings);
+      setPendingSaveRequest(null);
+
+      const toastMapPlot = req.mutatedPlot || null;
+      if (fbRes.ok) {
+        showToast(`✅ ${req.toastSuccessText || req.actionTitle} + อัปเดต Firebase Firestore สำเร็จ`, toastMapPlot);
+      } else if (fbRes.notSignedIn) {
+        showToast(`💾 ${req.toastSuccessText || req.actionTitle} ในระบบแล้ว (เข้าสู่ระบบ Google เพื่อซิงค์ Firebase)`, toastMapPlot);
+      } else {
+        showToast(`⚠️ บันทึกในเครื่องแล้ว แต่ Firebase ขัดข้อง: ${fbRes.errorMessage || 'ตรวจสอบการเชื่อมต่อ'}`, toastMapPlot);
+      }
+    } finally {
+      setIsExecutingSaveSync(false);
+      setSaveSyncStepText(null);
+    }
+  };
+
+  const handleConfirmFullCloudSave = async () => {
+    if (!pendingSaveRequest) return;
+    const req = pendingSaveRequest;
+    setIsExecutingSaveSync(true);
+    setSaveSyncErrorText(null);
+
+    try {
+      // 1. Obtain / verify Google OAuth token (covers both Firebase Auth + Drive/Sheets scopes)
+      let token = await getSheetsAccessToken();
+      if (!token || !hasGrantedSheetsScope()) {
+        setSaveSyncStepText('กำลังเปิดหน้าต่างยืนยันบัญชี Google และสิทธิ์ Google Drive...');
+        const authRes = await googleSignIn({ requestSheetsScope: true });
+        token = authRes?.accessToken || null;
+        if (authRes?.user) {
+          setUser(authRes.user);
+          setAuthReady(true);
+        }
+        if (!token) {
+          throw new Error('ไม่ได้รับสิทธิ์การเข้าถึง Google Drive (กรุณากดอนุญาตในหน้าต่าง Google)');
+        }
+      }
+
+      // 2. Save locally immediately
+      let workingPlots = [...req.nextPlots];
+      let workingSettings = { ...req.nextSettings };
+      commitLocalAndCloseModals(req, workingPlots, workingSettings);
+
+      if (workingSettings.authorizedUsers) {
+        syncPortfolioMembersToFirestore(workingSettings.authorizedUsers).catch(() => {});
+      }
+
+      // 3. Immediately update Firebase Firestore
+      setSaveSyncStepText('กำลังอัปเดตฐานข้อมูล Firebase Firestore...');
+      const fbRes = await flushFirestoreSyncNow(workingPlots, workingSettings);
+
+      // 4. Immediately upsert to Google Drive (Live JSON + per-plot folder)
+      setSaveSyncStepText('กำลังอัปเดตข้อมูลและไฟล์เข้า Google Drive...');
+      setDriveSyncStatus((prev) => ({
+        ...prev,
+        status: 'syncing',
+        message: `กำลังอัปเดต Google Drive (${req.actionTitle})...`,
+      }));
+
+      const runDriveUpsert = async (tok: string) =>
+        syncPortfolioUpdateToGoogleDrive(tok, {
+          plots: workingPlots,
+          settings: workingSettings,
+          mutatedPlot: req.mutatedPlot,
+          actionLabel: req.actionTitle,
+        });
+
+      let driveRes;
+      try {
+        driveRes = await runDriveUpsert(token);
+      } catch (driveErr: any) {
+        if (
+          isInsufficientScopesError(driveErr) ||
+          driveErr?.message?.includes('เซสชัน Google หมดอายุ')
+        ) {
+          setSaveSyncStepText('เซสชัน Drive หมดอายุ กำลังขออนุญาตสิทธิ์ Google Drive ใหม่...');
+          const reAuth = await googleSignIn({ requestSheetsScope: true });
+          if (!reAuth?.accessToken) {
+            throw new Error('กรุณายืนยันสิทธิ์ Google Drive เพื่อบันทึกข้อมูล');
+          }
+          token = reAuth.accessToken;
+          driveRes = await runDriveUpsert(token);
+        } else {
+          throw driveErr;
+        }
+      }
+
+      // Merge returned Drive folder/file links back into plots & settings and update Firebase
+      let enrichedSomething = false;
+      if (driveRes.updatedMutatedPlot) {
+        workingPlots = workingPlots.map((p) =>
+          p.id === driveRes.updatedMutatedPlot!.id ? driveRes.updatedMutatedPlot! : p
+        );
+        enrichedSomething = true;
+      }
+      if (!workingSettings.googleDriveFolderUrl && driveRes.folderWebViewLink) {
+        workingSettings = {
+          ...workingSettings,
+          googleDriveFolderUrl: driveRes.folderWebViewLink,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        enrichedSomething = true;
+      } else {
+        workingSettings = {
+          ...workingSettings,
+          lastSyncedAt: new Date().toISOString(),
+        };
+      }
+
+      if (enrichedSomething) {
+        setPlots(workingPlots);
+        savePlotsToStorage(workingPlots);
+        setSettings(workingSettings);
+        saveSettingsToStorage(workingSettings);
+        await flushFirestoreSyncNow(workingPlots, workingSettings);
+      }
+
+      setDriveSyncStatus({
+        status: 'success',
+        message: `อัปเดต Google Drive สำเร็จ (${driveRes.liveFileName}) เวลา ${driveRes.updatedAt}`,
+        folderUrl: driveRes.plotFolderWebViewLink || driveRes.folderWebViewLink,
+        liveFileUrl: driveRes.liveFileWebViewLink,
+        lastSynced: driveRes.updatedAt,
+      });
+
+      // 5. Update Google Sheets if connected
+      let sheetResult: { success: boolean; spreadsheetUrl?: string; errorMessage?: string } = {
+        success: false,
+      };
+      if (workingSettings.googleSheetId) {
+        setSaveSyncStepText('กำลังอัปเดตตาราง Google Sheets...');
+        sheetResult = await syncPlotsToGoogleSheet(
+          workingPlots,
+          req.actionTitle,
+          token,
+          workingSettings
+        );
+      }
+
+      setPendingSaveRequest(null);
+
+      const latestMutatedPlot = driveRes.updatedMutatedPlot || req.mutatedPlot || null;
+      const driveOpenLink = driveRes.plotFolderWebViewLink || driveRes.liveFileWebViewLink || driveRes.folderWebViewLink || null;
+      const summaryParts = ['บันทึกสำเร็จ'];
+      if (fbRes.ok) summaryParts.push('Firebase ✓');
+      summaryParts.push('Google Drive ✓');
+      if (sheetResult.success) summaryParts.push('Google Sheets ✓');
+
+      showToast(
+        `✅ ${summaryParts.join(' • ')} (${req.actionTitle})`,
+        latestMutatedPlot,
+        driveOpenLink
+      );
+    } catch (err: any) {
+      console.error('Full cloud save sync error:', err);
+      const parsed = parseGoogleAuthError(err);
+      if (parsed.isUnverifiedApp || parsed.isUnauthorizedDomain) {
+        setAuthErrorInfo(parsed);
+        setIsAuthTroubleshootOpen(true);
+      }
+      const errMsg = parsed.isCancelled
+        ? 'ยกเลิกการยืนยันบัญชี Google (ยังไม่ได้อัปเดต Google Drive)'
+        : err?.message || 'ไม่สามารถอัปเดตข้อมูลไปยัง Google Drive ได้';
+      setDriveSyncStatus((prev) => ({
+        ...prev,
+        status: 'error',
+        message: errMsg,
+      }));
+      setSaveSyncErrorText(errMsg);
+    } finally {
+      setIsExecutingSaveSync(false);
+      setSaveSyncStepText(null);
+    }
+  };
+
+  const openSaveConfirmModal = (request: PendingSaveSyncRequest) => {
+    setSaveSyncErrorText(null);
+    setSaveSyncStepText(null);
+    setPendingSaveRequest(request);
+  };
+
+  const handleSavePlot = (
+    savedPlot: LandPlot,
+    options?: { navigateToMap?: boolean; skipConfirmDrive?: boolean }
+  ) => {
     if (!hasPermission(currentUserRole, 'canEdit')) {
       showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ดูและพิมพ์รายงานได้เท่านั้น ไม่สามารถแก้ไขข้อมูลได้');
       return;
     }
-    let updatedList: LandPlot[];
-    const exists = plots.some((p) => p.id === savedPlot.id);
+    const hydratedPlot = hydratePlotCoordinates(savedPlot);
+    const exists = plots.some((p) => p.id === hydratedPlot.id);
+    const updatedList = exists
+      ? plots.map((p) => (p.id === hydratedPlot.id ? hydratedPlot : p))
+      : [...plots, hydratedPlot];
 
-    if (exists) {
-      updatedList = plots.map((p) => (p.id === savedPlot.id ? savedPlot : p));
-      setFocusedMapPlotId(savedPlot.id);
-      setMapFocusNonce((n) => n + 1);
-      showToast(`บันทึกการแก้ไขแปลง #${savedPlot.orderNumber} และซิงค์ข้อมูลทุกหน้าแล้ว`, savedPlot);
-    } else {
-      updatedList = [...plots, savedPlot];
-      setFocusedMapPlotId(savedPlot.id);
-      setMapFocusNonce((n) => n + 1);
-      showToast(`เพิ่มแปลงใหม่ #${savedPlot.orderNumber} พร้อมอัปเดตเข้าแผนที่ดาวเทียมแล้ว`, savedPlot);
+    if (options?.skipConfirmDrive) {
+      setPlots(updatedList);
+      savePlotsToStorage(updatedList);
+      if (selectedPlotForDetail?.id === hydratedPlot.id) {
+        setSelectedPlotForDetail(hydratedPlot);
+      }
+      flushFirestoreSyncNow(updatedList, settingsRef.current).catch(() => {});
+      return;
     }
 
-    setPlots(updatedList);
-    savePlotsToStorage(updatedList);
-    scheduleFirestoreAutoSync(updatedList, settingsRef.current);
-    setIsFormOpen(false);
-    setEditingPlot(null);
+    const orderStr = String(hydratedPlot.orderNumber || 0).padStart(2, '0');
+    const safeTitle = (hydratedPlot.title || 'ไม่ระบุชื่อแปลง').trim();
+    const pendingImagesCount = (hydratedPlot.images || []).filter(
+      (img) => !img.driveFileId && img.url?.startsWith('data:')
+    ).length;
 
-    if (selectedPlotForDetail?.id === savedPlot.id) {
-      setSelectedPlotForDetail(savedPlot);
+    const affectedFiles = [
+      'Land_Portfolio_Live_Sync.json (อัปเดตข้อมูลพอร์ตล่าสุดทั้งหมด)',
+      `[แปลงที่ ${orderStr}] ${safeTitle}/ข้อมูลแปลง_${orderStr}.json`,
+    ];
+    if (pendingImagesCount > 0) {
+      affectedFiles.push(`อัปโหลดรูปภาพใหม่ ${pendingImagesCount} รูป เข้าโฟลเดอร์แปลง #${orderStr}`);
     }
 
-    syncPlotsToGoogleSheet(
-      updatedList,
-      exists ? `แก้ไขแปลง #${savedPlot.orderNumber}` : `เพิ่มแปลงใหม่ #${savedPlot.orderNumber}`
-    );
+    openSaveConfirmModal({
+      id: `save-plot-${hydratedPlot.id}-${Date.now()}`,
+      actionType: 'save_plot',
+      actionTitle: exists
+        ? `บันทึกการแก้ไขแปลง #${hydratedPlot.orderNumber}: ${safeTitle}`
+        : `เพิ่มแปลงใหม่ #${hydratedPlot.orderNumber}: ${safeTitle}`,
+      actionDescription: exists
+        ? `ระบบจะบันทึกการเปลี่ยนแปลงของแปลง #${hydratedPlot.orderNumber} (${safeTitle}) ลง Firebase Firestore และเขียนทับ/อัปเดตไฟล์ล่าสุดใน Google Drive ทันที`
+        : `ระบบจะเพิ่มแปลงใหม่ #${hydratedPlot.orderNumber} (${safeTitle}) ลง Firebase Firestore และสร้าง/อัปเดตไฟล์ใน Google Drive ทันที`,
+      affectedFiles,
+      mutatedPlot: hydratedPlot,
+      nextPlots: updatedList,
+      nextSettings: settingsRef.current,
+      navigateToMap: options?.navigateToMap,
+      closeFormOnComplete: true,
+      toastSuccessText: exists
+        ? `บันทึกการแก้ไขแปลง #${hydratedPlot.orderNumber}`
+        : `เพิ่มแปลงใหม่ #${hydratedPlot.orderNumber}`,
+    });
   };
 
   const handleDeletePlot = (plotId: string) => {
@@ -746,15 +1094,22 @@ export default function App() {
     }
     const targetPlot = plots.find((p) => p.id === plotId);
     const updated = plots.filter((p) => p.id !== plotId);
-    setPlots(updated);
-    savePlotsToStorage(updated);
-    scheduleFirestoreAutoSync(updated, settingsRef.current);
-    if (selectedPlotForDetail?.id === plotId) {
-      setSelectedPlotForDetail(null);
-    }
-    showToast(`ลบแปลงที่ดิน #${targetPlot?.orderNumber || ''} ออกจากระบบแล้ว`);
 
-    syncPlotsToGoogleSheet(updated, `ลบแปลง #${targetPlot?.orderNumber || ''}`);
+    openSaveConfirmModal({
+      id: `delete-plot-${plotId}-${Date.now()}`,
+      actionType: 'delete_plot',
+      actionTitle: `ลบแปลงที่ดิน #${targetPlot?.orderNumber || ''}: ${targetPlot?.title || ''}`,
+      actionDescription: `ระบบจะลบแปลงที่ดิน #${targetPlot?.orderNumber || ''} ออกจากรายการ และอัปเดตข้อมูลล่าสุดที่เหลือ (${updated.length} แปลง) เข้า Firebase Firestore และ Google Drive`,
+      affectedFiles: [
+        'Land_Portfolio_Live_Sync.json (อัปเดตรายการแปลงที่เหลือใน Google Drive)',
+      ],
+      mutatedPlot: null,
+      nextPlots: updated,
+      nextSettings: settingsRef.current,
+      navigateToMap: false,
+      closeFormOnComplete: true,
+      toastSuccessText: `ลบแปลงที่ดิน #${targetPlot?.orderNumber || ''}`,
+    });
   };
 
   const handleDuplicatePlot = (plot: LandPlot) => {
@@ -763,7 +1118,7 @@ export default function App() {
       return;
     }
     const nextOrder = Math.max(...plots.map((p) => p.orderNumber), 0) + 1;
-    const duplicated: LandPlot = {
+    const duplicated: LandPlot = hydratePlotCoordinates({
       ...plot,
       id: `plot-${Date.now()}`,
       orderNumber: nextOrder,
@@ -772,54 +1127,79 @@ export default function App() {
       saleDate: '',
       soldPrice: 0,
       netReceived: 0,
+      driveFolderId: undefined,
+      driveFolderWebViewLink: undefined,
       updatedAt: new Date().toISOString(),
-    };
+    });
     const updated = [...plots, duplicated];
-    setPlots(updated);
-    savePlotsToStorage(updated);
-    scheduleFirestoreAutoSync(updated, settingsRef.current);
-    showToast(`คัดลอกเป็นแปลง #${nextOrder} สำเร็จ`);
+    const orderStr = String(nextOrder).padStart(2, '0');
 
-    syncPlotsToGoogleSheet(updated, `เพิ่มแปลงสำเนา #${nextOrder}`);
+    openSaveConfirmModal({
+      id: `dup-plot-${duplicated.id}-${Date.now()}`,
+      actionType: 'duplicate_plot',
+      actionTitle: `ทำสำเนาเป็นแปลงใหม่ #${nextOrder}: ${duplicated.title}`,
+      actionDescription: `ระบบจะสร้างแปลงสำเนา #${nextOrder} ลง Firebase Firestore และอัปเดตเข้า Google Drive`,
+      affectedFiles: [
+        'Land_Portfolio_Live_Sync.json (อัปเดตข้อมูลพอร์ตล่าสุด)',
+        `[แปลงที่ ${orderStr}] ${duplicated.title}/ข้อมูลแปลง_${orderStr}.json`,
+      ],
+      mutatedPlot: duplicated,
+      nextPlots: updated,
+      nextSettings: settingsRef.current,
+      navigateToMap: true,
+      closeFormOnComplete: false,
+      toastSuccessText: `คัดลอกเป็นแปลง #${nextOrder}`,
+    });
   };
 
   const handleResetData = () => {
     const { plots: defPlots, settings: defSettings } = resetDataToDefault();
-    setPlots(defPlots);
-    setSettings(defSettings);
-    scheduleFirestoreAutoSync(defPlots, defSettings);
-    showToast('คืนค่าข้อมูลเริ่มต้นตามตารางของคุณอภิวัชร์แล้ว');
-    syncPlotsToGoogleSheet(defPlots, 'คืนค่าข้อมูลเริ่มต้น');
+    openSaveConfirmModal({
+      id: `reset-data-${Date.now()}`,
+      actionType: 'import_plots',
+      actionTitle: 'คืนค่าข้อมูลเริ่มต้นทั้งหมด',
+      actionDescription: `ระบบจะอัปเดตข้อมูลเริ่มต้น (${defPlots.length} แปลง) เข้า Firebase Firestore และ Google Drive`,
+      affectedFiles: ['Land_Portfolio_Live_Sync.json'],
+      mutatedPlot: null,
+      nextPlots: defPlots,
+      nextSettings: defSettings,
+      navigateToMap: false,
+      toastSuccessText: 'คืนค่าข้อมูลเริ่มต้น',
+    });
   };
 
   const handleImportPlots = (importedPlots: LandPlot[], importedSettings?: PortfolioSettings) => {
     const nextSettings = importedSettings || settingsRef.current;
-    setPlots(importedPlots);
-    savePlotsToStorage(importedPlots);
-    if (importedSettings) {
-      setSettings(importedSettings);
-      saveSettingsToStorage(importedSettings);
-    }
-    scheduleFirestoreAutoSync(importedPlots, nextSettings);
-    showToast(`นำเข้าข้อมูลที่ดินสำเร็จ ${importedPlots.length} รายการ`);
-    syncPlotsToGoogleSheet(importedPlots, `นำเข้าข้อมูล ${importedPlots.length} แปลง`);
+    const hydratedImported = importedPlots.map((p) => hydratePlotCoordinates(p));
+    openSaveConfirmModal({
+      id: `import-plots-${Date.now()}`,
+      actionType: 'import_plots',
+      actionTitle: `นำเข้าข้อมูลที่ดินทั้งหมด (${hydratedImported.length} รายการ)`,
+      actionDescription: `ระบบจะบันทึกข้อมูลที่นำเข้าจำนวน ${hydratedImported.length} แปลง ลง Firebase Firestore และเขียนทับไฟล์พอร์ตล่าสุดใน Google Drive`,
+      affectedFiles: [
+        `Land_Portfolio_Live_Sync.json (${hydratedImported.length} แปลง)`,
+      ],
+      mutatedPlot: null,
+      nextPlots: hydratedImported,
+      nextSettings,
+      navigateToMap: false,
+      toastSuccessText: `นำเข้าข้อมูลที่ดิน ${hydratedImported.length} รายการ`,
+    });
   };
 
   const handleUpdateSettings = (newSettings: PortfolioSettings) => {
-    setSettings(newSettings);
-    saveSettingsToStorage(newSettings);
-    scheduleFirestoreAutoSync(plotsRef.current, newSettings);
-    if (newSettings.authorizedUsers) {
-      syncPortfolioMembersToFirestore(newSettings.authorizedUsers).catch(() => {});
-    }
-    setSheetSyncStatus((prev) => ({
-      ...prev,
-      sheetUrl: newSettings.googleSheetId
-        ? `https://docs.google.com/spreadsheets/d/${newSettings.googleSheetId}`
-        : undefined,
-    }));
-    showToast('บันทึกการตั้งค่าระบบและลิงก์เรียบร้อย');
-    syncPlotsToGoogleSheet(plots, 'อัปเดตการตั้งค่าระบบ');
+    openSaveConfirmModal({
+      id: `save-settings-${Date.now()}`,
+      actionType: 'save_settings',
+      actionTitle: 'บันทึกการตั้งค่าระบบ & ลิงก์เชื่อมต่อ',
+      actionDescription: 'ระบบจะอัปเดตการตั้งค่าพอร์ตโฟลิโอ สิทธิ์ทีมงาน และลิงก์ระบบ ลง Firebase Firestore และ Google Drive',
+      affectedFiles: ['Land_Portfolio_Live_Sync.json (การตั้งค่า & ข้อมูลล่าสุด)'],
+      mutatedPlot: null,
+      nextPlots: plotsRef.current,
+      nextSettings: newSettings,
+      navigateToMap: false,
+      toastSuccessText: 'บันทึกการตั้งค่าระบบและลิงก์',
+    });
   };
 
   const kpis = calculateKPIs(plots);
@@ -858,8 +1238,9 @@ export default function App() {
         onFontSizeChange={handleFontSizeChange}
         theme={settings.theme || 'dark'}
         onToggleTheme={handleToggleTheme}
-        isSyncing={isSyncingSheet || cloudSyncState.status === 'syncing'}
+        isSyncing={isSyncingSheet || cloudSyncState.status === 'syncing' || driveSyncStatus.status === 'syncing'}
         sheetSyncStatus={sheetSyncStatus}
+        driveSyncStatus={driveSyncStatus}
         cloudSyncState={cloudSyncState}
         onOpenSystemLinks={() => {
           setSettingsInitialTab('links');
@@ -1018,6 +1399,8 @@ export default function App() {
             onLoginGoogle={handleLogin}
             isSyncingSheet={isSyncingSheet}
             sheetSyncStatus={sheetSyncStatus}
+            driveSyncStatus={driveSyncStatus}
+            cloudSyncStatus={cloudSyncState}
           />
         </ErrorBoundary>
       )}
@@ -1082,11 +1465,41 @@ export default function App() {
         />
       )}
 
+      {/* Explicit Save Confirmation Modal for Google Drive, Sheets & Firebase Firestore */}
+      <SaveSyncConfirmModal
+        request={pendingSaveRequest}
+        user={user}
+        hasDriveScopeToken={hasGrantedSheetsScope()}
+        isExecuting={isExecutingSaveSync}
+        executionStepText={saveSyncStepText}
+        executionError={saveSyncErrorText}
+        onConfirmFullCloudSave={handleConfirmFullCloudSave}
+        onConfirmLocalAndFirebaseOnly={handleConfirmLocalAndFirebaseOnly}
+        onCancel={() => {
+          if (!isExecutingSaveSync) {
+            setPendingSaveRequest(null);
+            setSaveSyncErrorText(null);
+            setSaveSyncStepText(null);
+          }
+        }}
+      />
+
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 left-6 sm:left-auto sm:right-24 z-50 flex flex-wrap items-center gap-2.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium shadow-2xl shadow-emerald-600/40 animate-fade-in border border-emerald-400/30">
+        <div className="fixed bottom-6 left-6 sm:left-auto sm:right-24 z-50 flex flex-wrap items-center gap-2.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium shadow-2xl shadow-emerald-600/40 animate-fade-in border border-emerald-400/30 max-w-[calc(100vw-3rem)]">
           <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
           <span>{toastMessage}</span>
+          {lastSavedDriveUrl && (
+            <a
+              href={lastSavedDriveUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded-lg bg-blue-950/90 hover:bg-blue-900 text-blue-200 text-xs font-bold border border-blue-300/30 inline-flex items-center gap-1 transition-colors"
+            >
+              <span>เปิด Google Drive</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
           {lastSavedMapPlot && (
             <button
               type="button"

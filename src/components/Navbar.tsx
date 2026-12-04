@@ -62,6 +62,13 @@ interface NavbarProps {
     sheetUrl?: string;
     lastSynced?: string;
   } | null;
+  driveSyncStatus?: {
+    status: 'idle' | 'syncing' | 'success' | 'error';
+    message: string;
+    folderUrl?: string;
+    liveFileUrl?: string;
+    lastSynced?: string;
+  } | null;
   cloudSyncState?: {
     status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'error';
     lastSyncedAt?: string;
@@ -93,6 +100,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleTheme,
   isSyncing,
   sheetSyncStatus,
+  driveSyncStatus,
   cloudSyncState,
   onOpenSystemLinks,
 }) => {
@@ -130,7 +138,9 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const primaryAppUrl = getPrimarySystemUrl(settings);
   const activeSheetUrl = buildGoogleSheetUrl(settings.googleSheetId);
-  const activeDriveUrl = normalizeSystemUrl(settings.googleDriveFolderUrl || '');
+  const activeDriveUrl = normalizeSystemUrl(
+    settings.googleDriveFolderUrl || driveSyncStatus?.folderUrl || driveSyncStatus?.liveFileUrl || ''
+  );
   const pinnedLinks = (settings.systemLinks ?? DEFAULT_SYSTEM_LINKS).filter(
     (l) => l.isPinned && normalizeSystemUrl(l.url)
   );
@@ -169,10 +179,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                 {isSyncing ? (
                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 animate-pulse shadow-sm shadow-emerald-500/10 shrink-0">
                     <RefreshCw className="w-3 h-3 animate-spin text-emerald-400 shrink-0" />
-                    <span className="truncate max-w-[120px] sm:max-w-none">
-                      {sheetSyncStatus?.message && sheetSyncStatus.status === 'syncing' 
-                        ? sheetSyncStatus.message 
-                        : 'กำลังซิงค์ Google Sheets...'}
+                    <span className="truncate max-w-[140px] sm:max-w-none">
+                      {driveSyncStatus?.status === 'syncing'
+                        ? 'กำลังอัปเดต Google Drive...'
+                        : sheetSyncStatus?.message && sheetSyncStatus.status === 'syncing'
+                          ? sheetSyncStatus.message
+                          : cloudSyncState?.status === 'syncing'
+                            ? 'กำลังอัปเดต Firebase...'
+                            : 'กำลังซิงค์ Cloud...'}
                     </span>
                   </span>
                 ) : (

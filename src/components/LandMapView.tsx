@@ -41,7 +41,9 @@ import { formatCurrency, formatThaiArea } from '../services/storage';
 import { formatAreaOrCondo, isCondoOrJuristicPlot } from '../utils/condo';
 import {
   buildGoogleMapsUrl,
+  getPlotMapCoordinates,
   getProvinceDefaultCoords,
+  hasExactPlotCoords,
   hydratePlotCoordinates,
   isShortGoogleMapsUrl,
   resolveGoogleMapsInput,
@@ -105,7 +107,7 @@ interface LandMapViewProps {
   plots: LandPlot[];
   onSelectPlot: (plot: LandPlot) => void;
   onEditPlot: (plot: LandPlot) => void;
-  onUpdatePlot?: (plot: LandPlot) => void;
+  onUpdatePlot?: (plot: LandPlot, options?: { navigateToMap?: boolean; skipConfirmDrive?: boolean }) => void;
   onAddNewPlot?: () => void;
   focusedPlotId?: string | null;
   focusNonce?: number;
@@ -233,27 +235,127 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const [isAutoResolvingLinks, setIsAutoResolvingLinks] = useState<boolean>(false);
+  const [asyncResolvedCoords, setAsyncResolvedCoords] = useState<Record<string, { lat: number; lng: number }>>({});
+  const attemptedShortUrlsRef = useRef<Set<string>>(new Set());
+  const prevPlotIdsRef = useRef<Set<string>>(new Set(plots.map((p) => p.id)));
+  const pendingNewPlotFitRef = useRef<boolean>(false);
+  const lastHandledFocusKeyRef = useRef<string>('');
 
-  // Hydrate missing lat/lng automatically from any parseable Google Maps URL on plot or sub-parcels
+  // Hydrate missing lat/lng automatically from any parseable Google Maps URL or cached background resolution
   const resolvedPlots = useMemo(() => {
-    return plots.map((p) => hydratePlotCoordinates(p));
-  }, [plots]);
+    return plots.map((p) => {
+      const hydrated = hydratePlotCoordinates(p);
+      if (!hasExactPlotCoords(hydrated) && asyncResolvedCoords[hydrated.id]) {
+        const cached = asyncResolvedCoords[hydrated.id];
+        return {
+          ...hydrated,
+          latitude: cached.lat,
+          longitude: cached.lng,
+        };
+      }
+      return hydrated;
+    });
+  }, [plots, asyncResolvedCoords]);
 
-  // Filter plots that have valid coordinates vs unpinned plots
+  // Filter plots that have exact coordinates vs plots using province approximate placement
   const plotsWithCoords = useMemo(() => {
-    return resolvedPlots.filter(
-      (p) => typeof p.latitude === 'number' && typeof p.longitude === 'number' && !isNaN(p.latitude) && !isNaN(p.longitude)
-    );
+    return resolvedPlots.filter((p) => hasExactPlotCoords(p));
   }, [resolvedPlots]);
 
   const plotsWithoutCoords = useMemo(() => {
-    return resolvedPlots.filter(
-      (p) => typeof p.latitude !== 'number' || typeof p.longitude !== 'number' || isNaN(p.latitude) || isNaN(p.longitude)
-    );
+    return resolvedPlots.filter((p) => !hasExactPlotCoords(p));
   }, [resolvedPlots]);
 
+  // Every plot gets display coordinates (exact GPS pin or non-overlapping province center fallback)
+  type MapDisplayPlot = LandPlot & {
+    _mapLat: number;
+    _mapLng: number;
+    _isApproxCoords: boolean;
+  };
+
+  const mapDisplayPlots = useMemo<MapDisplayPlot[]>(() => {
+    return resolvedPlots.map((p) => {
+      const coords = getPlotMapCoordinates(p, resolvedPlots);
+      return {
+        ...p,
+        _mapLat: coords.lat,
+        _mapLng: coords.lng,
+        _isApproxCoords: coords.isApproximate,
+      };
+    });
+  }, [resolvedPlots]);
+
+  // Automatically expand any short Google Maps links in the background so newly added/imported plots get exact pins
+  useEffect(() => {
+    const candidates = plotsWithoutCoords.filter(
+      (p) =>
+        p.mapsUrl &&
+        isShortGoogleMapsUrl(p.mapsUrl) &&
+        !attemptedShortUrlsRef.current.has(`${p.id}:${p.mapsUrl.trim()}`)
+    );
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const p of candidates) {
+        const key = `${p.id}:${p.mapsUrl!.trim()}`;
+        attemptedShortUrlsRef.current.add(key);
+        const resolved = await resolveGoogleMapsInput(p.mapsUrl);
+        if (cancelled || !resolved) continue;
+        setAsyncResolvedCoords((prev) => ({
+          ...prev,
+          [p.id]: { lat: resolved.lat, lng: resolved.lng },
+        }));
+        if (onUpdatePlot) {
+          onUpdatePlot(
+            {
+              ...p,
+              latitude: resolved.lat,
+              longitude: resolved.lng,
+              updatedAt: new Date().toISOString(),
+            },
+            { skipConfirmDrive: true, navigateToMap: false }
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [plotsWithoutCoords, onUpdatePlot]);
+
+  // Ensure newly added plots are immediately visible even if filters were previously narrowed
+  useEffect(() => {
+    const currentIds = new Set(resolvedPlots.map((p) => p.id));
+    const newlyAdded = resolvedPlots.filter((p) => !prevPlotIdsRef.current.has(p.id));
+    prevPlotIdsRef.current = currentIds;
+
+    if (newlyAdded.length === 0) return;
+
+    pendingNewPlotFitRef.current = true;
+    setSelectedStatuses((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      newlyAdded.forEach((p) => {
+        if (!next.has(p.status)) {
+          next.add(p.status);
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+
+    if (selectedProvince !== 'all' && newlyAdded.some((p) => p.province !== selectedProvince)) {
+      setSelectedProvince('all');
+    }
+    if (searchQuery.trim()) {
+      setSearchQuery('');
+    }
+  }, [resolvedPlots, selectedProvince, searchQuery]);
+
   const handleAutoResolveUnpinnedMapsLinks = async () => {
-    if (!onUpdatePlot || isAutoResolvingLinks) return;
+    if (isAutoResolvingLinks) return;
     const candidates = plotsWithoutCoords.filter((p) => p.mapsUrl && isShortGoogleMapsUrl(p.mapsUrl));
     if (candidates.length === 0) return;
 
@@ -262,12 +364,19 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       for (const p of candidates) {
         const resolved = await resolveGoogleMapsInput(p.mapsUrl);
         if (resolved) {
-          onUpdatePlot({
-            ...p,
-            latitude: resolved.lat,
-            longitude: resolved.lng,
-            updatedAt: new Date().toISOString(),
-          });
+          setAsyncResolvedCoords((prev) => ({
+            ...prev,
+            [p.id]: { lat: resolved.lat, lng: resolved.lng },
+          }));
+          onUpdatePlot?.(
+            {
+              ...p,
+              latitude: resolved.lat,
+              longitude: resolved.lng,
+              updatedAt: new Date().toISOString(),
+            },
+            { skipConfirmDrive: true, navigateToMap: false }
+          );
         }
       }
     } finally {
@@ -284,10 +393,10 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
     setPinningPlot((prev) => (prev ? resolvedPlots.find((p) => p.id === prev.id) || null : null));
   }, [resolvedPlots, plotsWithCoords]);
 
-  // Rich plot count, area, and financial statistics per status
+  // Rich plot count, area, and financial statistics per status (includes all plots on map)
   const statusStats = useMemo(() => {
     return ALL_STATUS_KEYS.reduce((acc, st) => {
-      const stPlots = plotsWithCoords.filter((p) => p.status === st);
+      const stPlots = mapDisplayPlots.filter((p) => p.status === st);
       const totalCost = stPlots.reduce((sum, p) => sum + (Number(p.totalCost) || 0), 0);
       const totalSqWah = stPlots.reduce((sum, p) => sum + (Number(p.totalSqWah) || 0), 0);
       const totalTarget = stPlots.reduce((sum, p) => sum + (Number(p.targetSalePrice) || 0), 0);
@@ -299,7 +408,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       };
       return acc;
     }, {} as Record<LandStatus, { count: number; totalCost: number; totalSqWah: number; totalTarget: number }>);
-  }, [plotsWithCoords]);
+  }, [mapDisplayPlots]);
 
   // Backward compatibility statusCounts
   const statusCounts = useMemo(() => {
@@ -355,7 +464,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
   const filteredPlots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return plotsWithCoords.filter((p) => {
+    return mapDisplayPlots.filter((p) => {
       const matchProv = selectedProvince === 'all' || p.province === selectedProvince;
       const matchStatus = selectedStatuses.has(p.status);
       const matchSearch =
@@ -368,7 +477,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
         p.orderNumber?.toString().includes(q);
       return matchProv && matchStatus && matchSearch;
     });
-  }, [plotsWithCoords, selectedProvince, selectedStatuses, searchQuery]);
+  }, [mapDisplayPlots, selectedProvince, selectedStatuses, searchQuery]);
 
   // Aggregate stats of currently visible plots on the map
   const visibleStats = useMemo(() => {
@@ -390,9 +499,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
     if (!mapInstanceRef.current) return;
     const bounds = L.latLngBounds([]);
     filteredPlots.forEach((plot) => {
-      if (plot.latitude && plot.longitude) {
-        bounds.extend([plot.latitude, plot.longitude]);
-      }
+      bounds.extend([plot._mapLat, plot._mapLng]);
     });
     if (bounds.isValid()) {
       mapInstanceRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 15 });
@@ -407,7 +514,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       if (!prov) return;
       const existing = map.get(prov) || { province: prov, totalCount: 0, pinnedCount: 0 };
       existing.totalCount += 1;
-      if (typeof p.latitude === 'number' && typeof p.longitude === 'number' && !isNaN(p.latitude) && !isNaN(p.longitude)) {
+      if (hasExactPlotCoords(p)) {
         existing.pinnedCount += 1;
       }
       map.set(prov, existing);
@@ -480,7 +587,12 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       mapInstanceRef.current = map;
     }
 
+    const t1 = setTimeout(() => mapInstanceRef.current?.invalidateSize(), 60);
+    const t2 = setTimeout(() => mapInstanceRef.current?.invalidateSize(), 260);
+
     return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
       if (pinDraftMarkerRef.current) {
         pinDraftMarkerRef.current = null;
       }
@@ -522,7 +634,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
   // Update Markers whenever filteredPlots or viewMode changes
   useEffect(() => {
-    if (!mapInstanceRef.current || !markersLayerRef.current) return;
+    if (!mapInstanceRef.current || !markersLayerRef.current || viewMode !== 'interactive') return;
 
     markersLayerRef.current.clearLayers();
     markersByIdRef.current = {};
@@ -530,15 +642,24 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
     const bounds = L.latLngBounds([]);
 
     filteredPlots.forEach((plot) => {
-      if (typeof plot.latitude !== 'number' || typeof plot.longitude !== 'number') return;
-
-      const latLng: [number, number] = [plot.latitude, plot.longitude];
+      const latLng: [number, number] = [plot._mapLat, plot._mapLng];
       bounds.extend(latLng);
 
       let badgeColor = 'bg-emerald-500 text-slate-950 border-emerald-300';
-      if (plot.status === 'sold') badgeColor = 'bg-rose-500 text-white border-rose-300';
-      else if (plot.status === 'consignment') badgeColor = 'bg-amber-500 text-slate-950 border-amber-300';
-      else if (plot.status === 'for_sale') badgeColor = 'bg-cyan-500 text-slate-950 border-cyan-300';
+      let pointerColor = 'bg-emerald-500 border-emerald-300';
+      if (plot._isApproxCoords) {
+        badgeColor = 'bg-slate-900/95 text-amber-300 border-dashed border-amber-400';
+        pointerColor = 'bg-amber-400 border-amber-300';
+      } else if (plot.status === 'sold') {
+        badgeColor = 'bg-rose-500 text-white border-rose-300';
+        pointerColor = 'bg-rose-500 border-rose-300';
+      } else if (plot.status === 'consignment') {
+        badgeColor = 'bg-amber-500 text-slate-950 border-amber-300';
+        pointerColor = 'bg-amber-500 border-amber-300';
+      } else if (plot.status === 'for_sale') {
+        badgeColor = 'bg-cyan-500 text-slate-950 border-cyan-300';
+        pointerColor = 'bg-cyan-500 border-cyan-300';
+      }
 
       const isFocused = focusedPlotId === plot.id || activePlot?.id === plot.id;
       const customIcon = L.divIcon({
@@ -546,13 +667,13 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
         html: `
           <div class="relative group cursor-pointer flex flex-col items-center">
             <div class="px-2 py-1 rounded-full shadow-xl font-bold font-mono text-xs flex items-center gap-1 border-2 ${badgeColor} ${isFocused ? 'ring-4 ring-white/70 scale-110' : ''} transition-transform group-hover:scale-115">
-              <span>#${plot.orderNumber}</span>
+              <span>#${plot.orderNumber}${plot._isApproxCoords ? ' ~' : ''}</span>
             </div>
-            <div class="w-2 h-2 -mt-1 rotate-45 ${badgeColor}"></div>
+            <div class="w-2 h-2 -mt-1 rotate-45 ${pointerColor}"></div>
           </div>
         `,
-        iconSize: [40, 40],
-        iconAnchor: [20, 32],
+        iconSize: [46, 40],
+        iconAnchor: [23, 32],
         popupAnchor: [0, -34],
       });
 
@@ -561,13 +682,14 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       const isCondo = isCondoOrJuristicPlot(plot);
 
       const popupHtml = document.createElement('div');
-      popupHtml.className = 'text-xs text-slate-200 space-y-2 min-w-[235px]';
+      popupHtml.className = 'text-xs text-slate-200 space-y-2 min-w-[240px]';
       popupHtml.innerHTML = `
         <div class="border-b border-slate-700/80 pb-2">
           <div class="flex items-center justify-between gap-2">
             <span class="font-bold text-white text-sm">#${plot.orderNumber} ${plot.title}</span>
           </div>
           ${isCondo ? `<div class="text-[10px] text-cyan-300 font-semibold mt-0.5">🏢 ${plot.condoInfo?.projectName || 'คอนโดมิเนียม / ห้องชุด'}</div>` : ''}
+          ${plot._isApproxCoords ? `<div class="text-[10px] text-amber-300 font-semibold mt-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">📍 ตำแหน่งประมาณตามจังหวัด (${plot.province || 'ไทย'}) — กด "ปักหมุด" เพื่อระบุพิกัดจริง</div>` : ''}
           <div class="text-[11px] text-slate-400 mt-0.5">
             ${plot.subdistrict || '-'}, ${plot.district || '-'}, ${plot.province || '-'}
           </div>
@@ -589,8 +711,8 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
             </div>
           ` : ''}
           <div class="flex justify-between text-slate-400 pt-1 border-t border-slate-800">
-            <span>พิกัดดาวเทียม:</span>
-            <span class="font-mono text-slate-300">${plot.latitude.toFixed(5)}, ${plot.longitude.toFixed(5)}</span>
+            <span>${plot._isApproxCoords ? 'พิกัดประมาณ:' : 'พิกัดดาวเทียม:'}</span>
+            <span class="font-mono ${plot._isApproxCoords ? 'text-amber-300' : 'text-slate-300'}">${plot._mapLat.toFixed(5)}, ${plot._mapLng.toFixed(5)}</span>
           </div>
         </div>
 
@@ -598,8 +720,8 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
           <button id="btn-view-${plot.id}" class="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] text-center cursor-pointer transition-colors">
             ดูรายละเอียด
           </button>
-          <button id="btn-repin-${plot.id}" class="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white text-[11px] border border-slate-700 cursor-pointer transition-colors" title="ย้ายหมุดพิกัดดาวเทียมใหม่">
-            ปักหมุด
+          <button id="btn-repin-${plot.id}" class="py-1.5 px-2 rounded-lg ${plot._isApproxCoords ? 'bg-amber-500 text-slate-950 font-bold' : 'bg-slate-800 hover:bg-amber-600 text-amber-300 hover:text-white border border-slate-700'} text-[11px] cursor-pointer transition-colors" title="ย้ายหมุดพิกัดดาวเทียมใหม่">
+            ${plot._isApproxCoords ? 'ปักหมุดจริง' : 'ปักหมุด'}
           </button>
           ${plot.mapsUrl ? `
             <a href="${plot.mapsUrl}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 text-[11px] border border-slate-700 flex items-center justify-center">
@@ -638,8 +760,8 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
             return;
           }
           const isSameAsParent =
-            Math.abs(sp.latitude - plot.latitude!) < 0.00005 &&
-            Math.abs(sp.longitude - plot.longitude!) < 0.00005;
+            Math.abs(sp.latitude - plot._mapLat) < 0.00005 &&
+            Math.abs(sp.longitude - plot._mapLng) < 0.00005;
           if (isSameAsParent) return;
 
           const spLatLng: [number, number] = [sp.latitude, sp.longitude];
@@ -672,8 +794,13 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       }
     });
 
-    if (!pinningPlot && filteredPlots.length > 0 && bounds.isValid() && !focusedPlotId) {
-      mapInstanceRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
+    if (!pinningPlot && filteredPlots.length > 0 && bounds.isValid()) {
+      if (pendingNewPlotFitRef.current && !focusedPlotId) {
+        pendingNewPlotFitRef.current = false;
+        mapInstanceRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
+      } else if (!focusedPlotId) {
+        mapInstanceRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
+      }
     }
   }, [filteredPlots, viewMode, activePlot?.id, focusedPlotId, pinningPlot]);
 
@@ -783,12 +910,17 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
   // Focus specific plot when navigated here from Table, Detail Modal, KPI Dashboard, or newly added plot
   useEffect(() => {
-    if (!focusedPlotId || resolvedPlots.length === 0) return;
-    const target = resolvedPlots.find((p) => p.id === focusedPlotId);
+    if (!focusedPlotId || mapDisplayPlots.length === 0) return;
+    const target = mapDisplayPlots.find((p) => p.id === focusedPlotId);
     if (!target) return;
+
+    const focusKey = `${focusedPlotId}:${focusNonce}:${target._isApproxCoords ? 'approx' : `exact:${target._mapLat}:${target._mapLng}`}`;
+    if (lastHandledFocusKeyRef.current === focusKey) return;
+    lastHandledFocusKeyRef.current = focusKey;
 
     setActivePlot(target);
     setViewMode('interactive');
+    setPinningPlot(null);
 
     // Ensure status/province filters don't hide the focused plot
     setSelectedProvince('all');
@@ -800,27 +932,32 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       return next;
     });
 
-    const hasCoords =
-      typeof target.latitude === 'number' &&
-      typeof target.longitude === 'number' &&
-      !isNaN(target.latitude) &&
-      !isNaN(target.longitude);
+    const zoomLevel = target._isApproxCoords ? 12 : 16;
+    let attempts = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
 
-    if (hasCoords) {
-      setPinningPlot(null);
-      setTimeout(() => {
-        if (mapInstanceRef.current) {
-          mapInstanceRef.current.flyTo([Number(target.latitude), Number(target.longitude)], 16, { duration: 1.0 });
-        }
+    const tryFocus = () => {
+      attempts += 1;
+      const map = mapInstanceRef.current;
+      if (map) {
+        map.invalidateSize();
+        map.flyTo([target._mapLat, target._mapLng], zoomLevel, { duration: 0.9 });
         const marker = markersByIdRef.current[target.id];
         if (marker) {
           marker.openPopup();
+          return;
         }
-      }, 220);
-    } else {
-      startInteractivePinning(target);
-    }
-  }, [focusedPlotId, focusNonce]);
+      }
+      if (attempts < 6) {
+        timerId = setTimeout(tryFocus, 140);
+      }
+    };
+
+    timerId = setTimeout(tryFocus, 180);
+    return () => {
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [focusedPlotId, focusNonce, mapDisplayPlots, viewMode]);
 
   // Quick zoom dynamically to any province or all plots
   const handleZoomToProvince = (provinceName: string) => {
@@ -829,8 +966,8 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
     if (provinceName === 'all') {
       const bounds = L.latLngBounds([]);
-      plotsWithCoords.forEach((p) => {
-        if (p.latitude && p.longitude) bounds.extend([p.latitude, p.longitude]);
+      mapDisplayPlots.forEach((p) => {
+        bounds.extend([p._mapLat, p._mapLng]);
       });
       if (bounds.isValid()) {
         mapInstanceRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 13 });
@@ -840,11 +977,11 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
       return;
     }
 
-    const provPlots = plotsWithCoords.filter((p) => p.province === provinceName);
+    const provPlots = mapDisplayPlots.filter((p) => p.province === provinceName);
     if (provPlots.length > 0) {
       const bounds = L.latLngBounds([]);
       provPlots.forEach((p) => {
-        if (p.latitude && p.longitude) bounds.extend([p.latitude, p.longitude]);
+        bounds.extend([p._mapLat, p._mapLng]);
       });
       if (bounds.isValid()) {
         mapInstanceRef.current.fitBounds(bounds, { padding: [60, 60], maxZoom: 14 });
@@ -858,8 +995,10 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
 
   const handleFlyToPlot = (plot: LandPlot) => {
     setActivePlot(plot);
-    if (mapInstanceRef.current && typeof plot.latitude === 'number' && typeof plot.longitude === 'number') {
-      mapInstanceRef.current.flyTo([plot.latitude, plot.longitude], 15, { duration: 1.1 });
+    const displayPlot = mapDisplayPlots.find((p) => p.id === plot.id);
+    if (mapInstanceRef.current && displayPlot) {
+      const zoomLevel = displayPlot._isApproxCoords ? 12 : 15;
+      mapInstanceRef.current.flyTo([displayPlot._mapLat, displayPlot._mapLng], zoomLevel, { duration: 1.0 });
       const marker = markersByIdRef.current[plot.id];
       if (marker) marker.openPopup();
     } else {
@@ -885,14 +1024,14 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
               <MapPin className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white flex items-center gap-2">
+              <h2 className="text-base font-bold text-white flex flex-wrap items-center gap-2">
                 แผนที่แสดงตำแหน่งแปลงที่ดิน (Land Plot Map Visualization)
                 <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  {plotsWithCoords.length} แปลงระบุพิกัด
+                  แสดงทั้งหมด {mapDisplayPlots.length} แปลง (ปักหมุดจริง {plotsWithCoords.length})
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
-                แสดงพิกัดดาวเทียมจริง แผนที่ระวาง และระบบปักหมุดแปลงที่ดินแบบไร้ข้อจำกัด
+                อัปเดตเรียลไทม์ทุกแปลงที่เพิ่มใหม่ แสดงพิกัดดาวเทียมจริงและระบบปักหมุดแปลงที่ดิน
               </p>
             </div>
           </div>
@@ -1008,10 +1147,10 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
             <div>
               <span className="font-bold">
-                มี {plotsWithoutCoords.length} แปลงที่ยังไม่ได้ปักหมุดพิกัดดาวเทียม
+                มี {plotsWithoutCoords.length} แปลงที่แสดงตำแหน่งประมาณตามจังหวัด (เส้นประสีส้ม)
               </span>
               <span className="text-amber-300/80 ml-1.5">
-                — คลิกชื่อแปลงด้านขวาเพื่อปักหมุดบนภาพดาวเทียมและอัปเดตเข้าทุกระบบทันที
+                — คลิกปุ่มปักหมุดด้านขวาหรือบนแผนที่เพื่อกำหนดพิกัดดาวเทียมจริง
               </span>
             </div>
           </div>
@@ -1058,7 +1197,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                 : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
             }`}
           >
-            🇹🇭 ภาพรวมทั้งหมด ({plotsWithCoords.length}/{plots.length} แปลง)
+            🇹🇭 ภาพรวมทั้งหมด ({mapDisplayPlots.length} แปลง)
           </button>
           {provinceSummary.map((item) => (
             <button
@@ -1070,7 +1209,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                   : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
               }`}
             >
-              📍 {item.province} ({item.pinnedCount === item.totalCount ? `${item.totalCount} แปลง` : `${item.pinnedCount}/${item.totalCount} ปักหมุด`})
+              📍 {item.province} ({item.totalCount} แปลง)
             </button>
           ))}
         </div>
@@ -1098,7 +1237,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
             }}
             className="px-2.5 py-1 bg-slate-800 border border-slate-700 rounded-lg text-slate-200 text-xs focus:outline-none focus:border-emerald-500 cursor-pointer"
           >
-            <option value="all">ทุกสถานะ ({plotsWithCoords.length})</option>
+            <option value="all">ทุกสถานะ ({mapDisplayPlots.length})</option>
             <option value="active">เฉพาะยังไม่ขาย (Active)</option>
             <option value="holding">ถือครอง</option>
             <option value="for_sale">กำลังประกาศขาย</option>
@@ -1200,9 +1339,9 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                   <div className="flex items-center gap-1.5">
                     <span 
                       className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-emerald-400 font-semibold"
-                      title="หมุดที่แสดงอยู่ / ทั้งหมดที่มีพิกัด"
+                      title="หมุดที่แสดงอยู่ / ทั้งหมด"
                     >
-                      {filteredPlots.length}/{plotsWithCoords.length}
+                      {filteredPlots.length}/{mapDisplayPlots.length}
                     </span>
                     <button
                       type="button"
@@ -1404,9 +1543,9 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                       onChange={(e) => setSelectedProvince(e.target.value)}
                       className="w-full px-2.5 py-1.5 bg-slate-950/80 border border-slate-700/80 rounded-xl text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
                     >
-                      <option value="all">🇹🇭 ทุกจังหวัด ({plotsWithCoords.length} แปลง)</option>
+                      <option value="all">🇹🇭 ทุกจังหวัด ({mapDisplayPlots.length} แปลง)</option>
                       {provinces.map((prov) => {
-                        const count = plotsWithCoords.filter(p => p.province === prov).length;
+                        const count = mapDisplayPlots.filter(p => p.province === prov).length;
                         return (
                           <option key={prov} value={prov}>
                             📍 {prov} ({count} แปลง)
@@ -1424,7 +1563,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                         สรุปข้อมูลหมุดที่แสดง:
                       </span>
                       <span className="font-mono text-emerald-400 font-bold">
-                        {filteredPlots.length} / {plotsWithCoords.length} แปลง
+                        {filteredPlots.length} / {mapDisplayPlots.length} แปลง
                       </span>
                     </div>
                     <div className="flex justify-between text-slate-400">
@@ -1483,7 +1622,7 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                   <div className="font-bold text-slate-100 flex items-center gap-1.5">
                     <span>ตัวกรองสถานะ</span>
                     <span className="text-[10px] font-mono text-emerald-400 bg-slate-800 px-1.5 py-0.2 rounded-full border border-slate-700">
-                      {filteredPlots.length}/{plotsWithCoords.length}
+                      {filteredPlots.length}/{mapDisplayPlots.length}
                     </span>
                   </div>
                   <div className="flex items-center gap-1 mt-0.5">
@@ -1764,20 +1903,35 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                               : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800 hover:border-slate-600'
                           }`}
                         >
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="font-mono font-bold text-emerald-400">
-                              #{plot.orderNumber}
-                            </span>
+                          <div className="flex items-center justify-between mb-1 gap-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-emerald-400">
+                                #{plot.orderNumber}
+                              </span>
+                              {plot._isApproxCoords && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-semibold">
+                                  พิกัดประมาณ
+                                </span>
+                              )}
+                            </div>
                             <span
                               className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                                 plot.status === 'sold'
                                   ? 'bg-rose-500/10 text-rose-400'
                                   : plot.status === 'consignment'
                                   ? 'bg-amber-500/10 text-amber-400'
+                                  : plot.status === 'for_sale'
+                                  ? 'bg-cyan-500/10 text-cyan-400'
                                   : 'bg-emerald-500/10 text-emerald-400'
                               }`}
                             >
-                              {plot.status === 'sold' ? 'ขายแล้ว' : plot.status === 'consignment' ? 'ขายฝาก' : 'ถือครอง'}
+                              {plot.status === 'sold'
+                                ? 'ขายแล้ว'
+                                : plot.status === 'consignment'
+                                ? 'ขายฝาก'
+                                : plot.status === 'for_sale'
+                                ? 'กำลังประกาศขาย'
+                                : 'ถือครอง'}
                             </span>
                           </div>
 
@@ -1869,20 +2023,35 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                           : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800 hover:border-slate-600'
                       }`}
                     >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="font-mono font-bold text-emerald-400">
-                          #{plot.orderNumber}
-                        </span>
+                      <div className="flex items-center justify-between mb-1 gap-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-emerald-400">
+                            #{plot.orderNumber}
+                          </span>
+                          {plot._isApproxCoords && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px] font-semibold">
+                              พิกัดประมาณ
+                            </span>
+                          )}
+                        </div>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                             plot.status === 'sold'
                               ? 'bg-rose-500/10 text-rose-400'
                               : plot.status === 'consignment'
                               ? 'bg-amber-500/10 text-amber-400'
+                              : plot.status === 'for_sale'
+                              ? 'bg-cyan-500/10 text-cyan-400'
                               : 'bg-emerald-500/10 text-emerald-400'
                           }`}
                         >
-                          {plot.status === 'sold' ? 'ขายแล้ว' : plot.status === 'consignment' ? 'ขายฝาก' : 'ถือครอง'}
+                          {plot.status === 'sold'
+                            ? 'ขายแล้ว'
+                            : plot.status === 'consignment'
+                            ? 'ขายฝาก'
+                            : plot.status === 'for_sale'
+                            ? 'กำลังประกาศขาย'
+                            : 'ถือครอง'}
                         </span>
                       </div>
 
@@ -1946,10 +2115,8 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
         /* Static Map Image Cards Generator View */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredPlots.map((plot) => {
-            const lat = plot.latitude || 15.0;
-            const lng = plot.longitude || 100.5;
-            // Static satellite tile preview URL from Esri ArcGIS
-            const staticMapUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/15/${Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, 15))}/${Math.floor((lng + 180) / 360 * Math.pow(2, 15))}`;
+            const lat = plot._mapLat;
+            const lng = plot._mapLng;
 
             return (
               <div
@@ -1966,8 +2133,15 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent pointer-events-none" />
 
                   {/* Badge & Crosshairs */}
-                  <div className="absolute top-3 left-3 bg-slate-900/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-700 text-xs font-mono font-bold text-emerald-400">
-                    แปลง #{plot.orderNumber}
+                  <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                    <div className="bg-slate-900/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-700 text-xs font-mono font-bold text-emerald-400">
+                      แปลง #{plot.orderNumber}
+                    </div>
+                    {plot._isApproxCoords && (
+                      <div className="bg-amber-500/90 backdrop-blur-md px-2 py-1 rounded-lg text-[10px] font-bold text-slate-950">
+                        พิกัดประมาณจากจังหวัด
+                      </div>
+                    )}
                   </div>
 
                   <div className="absolute top-3 right-3 bg-slate-900/90 backdrop-blur-md p-1.5 rounded-lg border border-slate-700 text-slate-300">
@@ -2015,13 +2189,22 @@ export const LandMapView: React.FC<LandMapViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                  <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
                     <button
                       onClick={() => onSelectPlot(plot)}
                       className="flex-1 py-1.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-center cursor-pointer transition-colors"
                     >
                       ดูข้อมูลแปลง
                     </button>
+                    {plot._isApproxCoords && (
+                      <button
+                        type="button"
+                        onClick={() => startInteractivePinning(plot)}
+                        className="py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Crosshair className="w-3.5 h-3.5" /> ปักหมุดจริง
+                      </button>
+                    )}
                     {plot.mapsUrl && (
                       <a
                         href={plot.mapsUrl}

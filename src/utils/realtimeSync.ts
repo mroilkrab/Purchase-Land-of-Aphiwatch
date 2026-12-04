@@ -449,6 +449,63 @@ const PROVINCE_COORDS_MAP: Array<[string[], [number, number]]> = [
 ];
 
 /**
+ * Returns true if the plot currently has finite latitude and longitude coordinates.
+ */
+export const hasExactPlotCoords = (plot?: Pick<LandPlot, 'latitude' | 'longitude'> | null): boolean => {
+  if (!plot) return false;
+  return (
+    typeof plot.latitude === 'number' &&
+    typeof plot.longitude === 'number' &&
+    !isNaN(plot.latitude) &&
+    !isNaN(plot.longitude) &&
+    isValidCoord(plot.latitude, plot.longitude)
+  );
+};
+
+/**
+ * Hydrates missing latitude/longitude both synchronously (via direct URL/DMS/sub-parcels)
+ * and asynchronously (by expanding short Google Maps URLs like maps.app.goo.gl).
+ */
+export const hydratePlotWithShortUrlResolution = async (plot: LandPlot): Promise<LandPlot> => {
+  let hydrated = hydratePlotCoordinates(plot);
+  let changed = hydrated !== plot;
+
+  if (Array.isArray(hydrated.subParcels) && hydrated.subParcels.length > 0) {
+    const resolvedSubs = await Promise.all(
+      hydrated.subParcels.map(async (sp) => {
+        if (hasExactPlotCoords(sp) || !sp.mapsUrl || !isShortGoogleMapsUrl(sp.mapsUrl)) {
+          return sp;
+        }
+        const resolved = await resolveGoogleMapsInput(sp.mapsUrl);
+        if (!resolved) return sp;
+        changed = true;
+        return {
+          ...sp,
+          latitude: resolved.lat,
+          longitude: resolved.lng,
+        };
+      })
+    );
+    if (changed) {
+      hydrated = hydratePlotCoordinates({ ...hydrated, subParcels: resolvedSubs });
+    }
+  }
+
+  if (!hasExactPlotCoords(hydrated) && hydrated.mapsUrl && isShortGoogleMapsUrl(hydrated.mapsUrl)) {
+    const resolved = await resolveGoogleMapsInput(hydrated.mapsUrl);
+    if (resolved) {
+      hydrated = {
+        ...hydrated,
+        latitude: resolved.lat,
+        longitude: resolved.lng,
+      };
+    }
+  }
+
+  return hydratePlotCoordinates(hydrated);
+};
+
+/**
  * Returns default [lat, lng] center coordinates for a Thai province name.
  */
 export const getProvinceDefaultCoords = (province?: string): [number, number] => {
@@ -460,4 +517,45 @@ export const getProvinceDefaultCoords = (province?: string): [number, number] =>
     }
   }
   return [13.7563, 100.5018];
+};
+
+/**
+ * Returns exact plot coordinates when available, or deterministic non-overlapping
+ * province-center coordinates so newly added plots without manual pins still appear on the map.
+ */
+export const getPlotMapCoordinates = (
+  plot: LandPlot,
+  allPlots?: LandPlot[]
+): { lat: number; lng: number; isApproximate: boolean } => {
+  if (hasExactPlotCoords(plot)) {
+    return {
+      lat: Number(plot.latitude),
+      lng: Number(plot.longitude),
+      isApproximate: false,
+    };
+  }
+
+  const [baseLat, baseLng] = getProvinceDefaultCoords(plot.province);
+  const sameProvinceUnpinned = (allPlots || []).filter(
+    (p) =>
+      !hasExactPlotCoords(p) &&
+      (p.province || '').trim().toLowerCase() === (plot.province || '').trim().toLowerCase()
+  );
+  const slotIdx = Math.max(
+    0,
+    sameProvinceUnpinned.findIndex((p) => p.id === plot.id)
+  );
+  const orderSeed = (Number(plot.orderNumber) || 1) + slotIdx;
+  if (slotIdx === 0 && sameProvinceUnpinned.length <= 1) {
+    return { lat: baseLat, lng: baseLng, isApproximate: true };
+  }
+
+  // Deterministic spiral offset (~1-2.5km) so multiple unpinned plots in the same province stay distinct
+  const angle = orderSeed * 2.399963229728653; // Golden angle
+  const radiusDeg = 0.009 + (slotIdx % 6) * 0.0045;
+  return {
+    lat: Number((baseLat + Math.sin(angle) * radiusDeg).toFixed(6)),
+    lng: Number((baseLng + Math.cos(angle) * radiusDeg).toFixed(6)),
+    isApproximate: true,
+  };
 };

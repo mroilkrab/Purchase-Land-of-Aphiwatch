@@ -64,7 +64,7 @@ interface LandTableProps {
   initialStatusFilter?: string;
   onSelectPlot: (plot: LandPlot) => void;
   onOpenOnMap?: (plot: LandPlot) => void;
-  onUpdatePlot?: (plot: LandPlot, options?: { navigateToMap?: boolean }) => void;
+  onUpdatePlot?: (plot: LandPlot, options?: { navigateToMap?: boolean; skipConfirmDrive?: boolean }) => void;
   focusedMapPlotId?: string | null;
   mapFocusNonce?: number;
   tableResetNonce?: number;
@@ -975,7 +975,10 @@ export const LandTable: React.FC<LandTableProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('map')}
+                onClick={() => {
+                  setLocalFocusedPlotId(null);
+                  setViewMode('map');
+                }}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                   viewMode === 'map'
                     ? 'bg-emerald-600 text-white shadow-sm'

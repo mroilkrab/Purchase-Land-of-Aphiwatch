@@ -408,6 +408,24 @@ export const LandFormModal: React.FC<LandFormModalProps> = ({
     }
   }, [formData.latitude, formData.longitude, isOpen, showSatellitePicker]);
 
+  // Auto-pan picker map when user types/changes province (and no exact pin coords exist yet)
+  useEffect(() => {
+    const map = pickerInstanceRef.current;
+    if (!isOpen || !showSatellitePicker || !map) return;
+    const hasCoords =
+      typeof formData.latitude === 'number' &&
+      typeof formData.longitude === 'number' &&
+      !isNaN(formData.latitude) &&
+      !isNaN(formData.longitude);
+    if (hasCoords) return;
+
+    const timer = setTimeout(() => {
+      const [lat, lng] = getProvinceDefaultCoords(formData.province);
+      pickerInstanceRef.current?.setView([lat, lng], 11);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [formData.province, isOpen, showSatellitePicker, formData.latitude, formData.longitude]);
+
   const handleJumpPickerToProvince = () => {
     const [lat, lng] = getProvinceDefaultCoords(formData.province);
     if (pickerInstanceRef.current) {

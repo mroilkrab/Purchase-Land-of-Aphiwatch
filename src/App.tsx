@@ -11,7 +11,12 @@ import {
   loadPlotsFromIndexedDB,
   loadSettingsFromIndexedDB,
 } from './services/storage';
-import { subscribeRealtimeSync, hydratePlotCoordinates } from './utils/realtimeSync';
+import {
+  subscribeRealtimeSync,
+  hydratePlotCoordinates,
+  hydratePlotWithShortUrlResolution,
+  hasExactPlotCoords,
+} from './utils/realtimeSync';
 import {
   parseRouteFromLocation,
   syncRouteToUrl,
@@ -837,19 +842,31 @@ export default function App() {
     const req = pendingSaveRequest;
     setIsExecutingSaveSync(true);
     setSaveSyncErrorText(null);
-    setSaveSyncStepText('กำลังบันทึกข้อมูลในเครื่องและอัปเดต Firebase Firestore...');
+    setSaveSyncStepText('กำลังตรวจสอบพิกัดแผนที่ และอัปเดต Firebase Firestore...');
 
     try {
-      commitLocalAndCloseModals(req, req.nextPlots, req.nextSettings);
+      let resolvedMutated = req.mutatedPlot || null;
+      let finalPlots = req.nextPlots;
+      if (resolvedMutated && !hasExactPlotCoords(resolvedMutated)) {
+        resolvedMutated = await hydratePlotWithShortUrlResolution(resolvedMutated);
+        finalPlots = finalPlots.map((p) => (p.id === resolvedMutated!.id ? resolvedMutated! : p));
+      }
+
+      const resolvedReq: PendingSaveSyncRequest = {
+        ...req,
+        mutatedPlot: resolvedMutated,
+        nextPlots: finalPlots,
+      };
+      commitLocalAndCloseModals(resolvedReq, finalPlots, req.nextSettings);
 
       if (req.nextSettings.authorizedUsers) {
         syncPortfolioMembersToFirestore(req.nextSettings.authorizedUsers).catch(() => {});
       }
 
-      const fbRes = await flushFirestoreSyncNow(req.nextPlots, req.nextSettings);
+      const fbRes = await flushFirestoreSyncNow(finalPlots, req.nextSettings);
       setPendingSaveRequest(null);
 
-      const toastMapPlot = req.mutatedPlot || null;
+      const toastMapPlot = resolvedMutated || null;
       if (fbRes.ok) {
         showToast(`✅ ${req.toastSuccessText || req.actionTitle} + อัปเดต Firebase Firestore สำเร็จ`, toastMapPlot);
       } else if (fbRes.notSignedIn) {
@@ -885,10 +902,23 @@ export default function App() {
         }
       }
 
-      // 2. Save locally immediately
+      // 2. Resolve any pending short Google Maps links and save locally immediately
+      let resolvedMutated = req.mutatedPlot || null;
       let workingPlots = [...req.nextPlots];
+      if (resolvedMutated && !hasExactPlotCoords(resolvedMutated)) {
+        setSaveSyncStepText('กำลังดึงพิกัดแผนที่ดาวเทียมจากลิงก์ Google Maps...');
+        resolvedMutated = await hydratePlotWithShortUrlResolution(resolvedMutated);
+        workingPlots = workingPlots.map((p) => (p.id === resolvedMutated!.id ? resolvedMutated! : p));
+      }
+
+      const resolvedReq: PendingSaveSyncRequest = {
+        ...req,
+        mutatedPlot: resolvedMutated,
+        nextPlots: workingPlots,
+      };
+
       let workingSettings = { ...req.nextSettings };
-      commitLocalAndCloseModals(req, workingPlots, workingSettings);
+      commitLocalAndCloseModals(resolvedReq, workingPlots, workingSettings);
 
       if (workingSettings.authorizedUsers) {
         syncPortfolioMembersToFirestore(workingSettings.authorizedUsers).catch(() => {});
@@ -910,7 +940,7 @@ export default function App() {
         syncPortfolioUpdateToGoogleDrive(tok, {
           plots: workingPlots,
           settings: workingSettings,
-          mutatedPlot: req.mutatedPlot,
+          mutatedPlot: resolvedMutated,
           actionLabel: req.actionTitle,
         });
 
@@ -988,7 +1018,7 @@ export default function App() {
 
       setPendingSaveRequest(null);
 
-      const latestMutatedPlot = driveRes.updatedMutatedPlot || req.mutatedPlot || null;
+      const latestMutatedPlot = driveRes.updatedMutatedPlot || resolvedMutated || null;
       const driveOpenLink = driveRes.plotFolderWebViewLink || driveRes.liveFileWebViewLink || driveRes.folderWebViewLink || null;
       const summaryParts = ['บันทึกสำเร็จ'];
       if (fbRes.ok) summaryParts.push('Firebase ✓');
@@ -1049,6 +1079,18 @@ export default function App() {
         setSelectedPlotForDetail(hydratedPlot);
       }
       flushFirestoreSyncNow(updatedList, settingsRef.current).catch(() => {});
+
+      if (!hasExactPlotCoords(hydratedPlot)) {
+        hydratePlotWithShortUrlResolution(hydratedPlot)
+          .then((resolved) => {
+            if (!hasExactPlotCoords(resolved)) return;
+            const nextList = plotsRef.current.map((p) => (p.id === resolved.id ? resolved : p));
+            setPlots(nextList);
+            savePlotsToStorage(nextList);
+            flushFirestoreSyncNow(nextList, settingsRef.current).catch(() => {});
+          })
+          .catch(() => {});
+      }
       return;
     }
 

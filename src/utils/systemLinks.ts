@@ -1,5 +1,84 @@
 import { PortfolioSettings, SystemLinkCategory } from '../types/land';
 
+export type AppPageTab =
+  | 'dashboard'
+  | 'table'
+  | 'reports'
+  | 'simulator'
+  | 'artifact'
+  | 'settings';
+
+export type SettingsSectionTab =
+  | 'storage'
+  | 'links'
+  | 'csv'
+  | 'general'
+  | 'hybrid'
+  | 'permissions';
+
+export interface AppPageLinkDescriptor {
+  id: string;
+  labelThai: string;
+  description: string;
+  tab: AppPageTab;
+  view?: 'map' | 'table';
+  section?: SettingsSectionTab;
+}
+
+export const APP_PAGE_LINKS: AppPageLinkDescriptor[] = [
+  {
+    id: 'page-table',
+    labelThai: 'ตารางข้อมูล & บัญชีซื้อขาย',
+    description: 'หน้าหลักจัดการแปลงที่ดิน คอนโดมิเนียม โฉนด และยอดซื้อ-ขาย',
+    tab: 'table',
+  },
+  {
+    id: 'page-map',
+    labelThai: 'แผนที่พิกัดดาวเทียม (ในตาราง)',
+    description: 'ดูตำแหน่งแปลงทั้งหมดบนแผนที่ดาวเทียมพร้อมตัวกรองสถานะ',
+    tab: 'table',
+    view: 'map',
+  },
+  {
+    id: 'page-dashboard',
+    labelThai: 'แดชบอร์ด & KPI ภาพรวม',
+    description: 'สรุปมูลค่าพอร์ต ต้นทุนรวม กำไรคาดหวัง และสัดส่วนสถานะ',
+    tab: 'dashboard',
+  },
+  {
+    id: 'page-reports',
+    labelThai: 'รายงานกำไรขาดทุน & พิมพ์ A4',
+    description: 'รายงานสรุปผลตอบแทนรายแปลงพร้อมพิมพ์และส่งออก PDF',
+    tab: 'reports',
+  },
+  {
+    id: 'page-simulator',
+    labelThai: 'แบบจำลองราคาขาย & กำไรสุทธิ',
+    description: 'คำนวณราคาตั้งขาย ค่าคอมมิชชั่น ภาษี และผลตอบแทนสุทธิ',
+    tab: 'simulator',
+  },
+  {
+    id: 'page-artifact',
+    labelThai: 'Live Artifact (สรุปพอร์ตพร้อมแชร์)',
+    description: 'หน้าสรุปพอร์ตแบบเรียลไทม์สำหรับนำเสนอและแชร์ให้ผู้ร่วมลงทุน',
+    tab: 'artifact',
+  },
+  {
+    id: 'page-links',
+    labelThai: 'จัดการลิงก์ระบบ & Vercel',
+    description: 'ตั้งค่า URL Vercel, ลิงก์ทุกหน้า, Google Sheets และ Drive',
+    tab: 'settings',
+    section: 'links',
+  },
+  {
+    id: 'page-settings',
+    labelThai: 'ตั้งค่า & สำรองข้อมูล Hybrid Cloud',
+    description: 'จัดการฐานข้อมูล Firestore, D1, Backup JSON/CSV และสิทธิ์ทีมงาน',
+    tab: 'settings',
+    section: 'storage',
+  },
+];
+
 export const SYSTEM_LINK_CATEGORIES: {
   id: SystemLinkCategory;
   labelThai: string;
@@ -37,6 +116,18 @@ export const getCategoryMeta = (category: SystemLinkCategory) => {
     SYSTEM_LINK_CATEGORIES.find((c) => c.id === category) ||
     SYSTEM_LINK_CATEGORIES[SYSTEM_LINK_CATEGORIES.length - 1]
   );
+};
+
+export const isVercelHostname = (hostname?: string): boolean => {
+  const host = (hostname || (typeof window !== 'undefined' ? window.location.hostname : '')).toLowerCase();
+  return host.endsWith('.vercel.app') || host.includes('.vercel.');
+};
+
+export const getRuntimeOrigin = (): string => {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return '';
 };
 
 /**
@@ -88,13 +179,11 @@ export const extractGoogleSheetId = (input: string): string => {
     return urlMatch[1];
   }
 
-  // Fallback if user pasted URL query id=
   const queryMatch = trimmed.match(/[?&]id=([a-zA-Z0-9-_]+)/i);
   if (queryMatch && queryMatch[1]) {
     return queryMatch[1];
   }
 
-  // Raw ID (strip whitespace/trailing slashes)
   return trimmed.replace(/^\/+|\/+$/g, '');
 };
 
@@ -107,6 +196,13 @@ export const getPrimarySystemUrl = (settings: PortfolioSettings): string => {
   const custom = normalizeSystemUrl(settings.customAppUrl || '');
   if (custom) return custom;
 
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const host = window.location.hostname.toLowerCase();
+    if (isVercelHostname(host) || (!host.includes('.run.app') && host !== 'localhost' && host !== '127.0.0.1')) {
+      return window.location.origin;
+    }
+  }
+
   const shared = normalizeSystemUrl(settings.sharedAppUrl || '');
   if (shared) return shared;
 
@@ -115,6 +211,130 @@ export const getPrimarySystemUrl = (settings: PortfolioSettings): string => {
   }
 
   return normalizeSystemUrl(settings.devAppUrl || '');
+};
+
+/**
+ * Builds a clean deep-link URL to a specific page/view in the application.
+ */
+export const buildAppPageUrl = (
+  baseUrl: string,
+  options: {
+    tab: AppPageTab;
+    view?: 'map' | 'table';
+    plotId?: string | null;
+    section?: SettingsSectionTab;
+  }
+): string => {
+  const normalizedBase = normalizeSystemUrl(baseUrl) || getRuntimeOrigin();
+  if (!normalizedBase) return '';
+
+  try {
+    const url = new URL(normalizedBase);
+    url.pathname = '/';
+    url.search = '';
+    url.searchParams.set('tab', options.tab);
+    if (options.view === 'map') {
+      url.searchParams.set('view', 'map');
+    }
+    if (options.plotId) {
+      url.searchParams.set('plot', options.plotId);
+    }
+    if (options.tab === 'settings' && options.section) {
+      url.searchParams.set('section', options.section);
+    }
+    return url.toString();
+  } catch {
+    return normalizedBase;
+  }
+};
+
+export interface ParsedAppRoute {
+  tab: AppPageTab;
+  openMap: boolean;
+  plotId: string | null;
+  settingsSection: SettingsSectionTab;
+}
+
+const VALID_TABS: AppPageTab[] = ['dashboard', 'table', 'reports', 'simulator', 'artifact', 'settings'];
+const VALID_SECTIONS: SettingsSectionTab[] = ['storage', 'links', 'csv', 'general', 'hybrid', 'permissions'];
+
+export const parseRouteFromLocation = (): ParsedAppRoute => {
+  if (typeof window === 'undefined') {
+    return { tab: 'table', openMap: false, plotId: null, settingsSection: 'storage' };
+  }
+
+  try {
+    const url = new URL(window.location.href);
+    const paramTab = url.searchParams.get('tab') as AppPageTab | null;
+    const paramView = url.searchParams.get('view');
+    const paramPlot = url.searchParams.get('plot');
+    const paramSection = url.searchParams.get('section') as SettingsSectionTab | null;
+    const pathSegment = url.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+
+    let tab: AppPageTab = 'table';
+    let openMap = paramView === 'map';
+    let settingsSection: SettingsSectionTab = 'storage';
+
+    if (paramTab && VALID_TABS.includes(paramTab)) {
+      tab = paramTab;
+    } else if (pathSegment === 'map') {
+      tab = 'table';
+      openMap = true;
+    } else if (pathSegment === 'links') {
+      tab = 'settings';
+      settingsSection = 'links';
+    } else if (VALID_TABS.includes(pathSegment as AppPageTab)) {
+      tab = pathSegment as AppPageTab;
+    }
+
+    if (paramSection && VALID_SECTIONS.includes(paramSection)) {
+      settingsSection = paramSection;
+    }
+
+    return {
+      tab,
+      openMap,
+      plotId: paramPlot || null,
+      settingsSection,
+    };
+  } catch {
+    return { tab: 'table', openMap: false, plotId: null, settingsSection: 'storage' };
+  }
+};
+
+export const syncRouteToUrl = (options: {
+  tab: AppPageTab;
+  view?: 'map' | 'table';
+  plotId?: string | null;
+  section?: SettingsSectionTab;
+}) => {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', options.tab);
+
+    if (options.tab === 'table' && options.view === 'map') {
+      url.searchParams.set('view', 'map');
+    } else {
+      url.searchParams.delete('view');
+    }
+
+    if (options.plotId && (options.tab === 'table' || options.tab === 'simulator')) {
+      url.searchParams.set('plot', options.plotId);
+    } else {
+      url.searchParams.delete('plot');
+    }
+
+    if (options.tab === 'settings' && options.section) {
+      url.searchParams.set('section', options.section);
+    } else {
+      url.searchParams.delete('section');
+    }
+
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // Ignore history restrictions in sandboxed iframes
+  }
 };
 
 export const copyTextSafely = async (text: string): Promise<boolean> => {
@@ -153,13 +373,21 @@ export const buildShareInviteMessage = (
   const owner = settings.ownerName || 'อภิวัชร์';
   const sheetUrl = buildGoogleSheetUrl(settings.googleSheetId);
   const driveUrl = normalizeSystemUrl(settings.googleDriveFolderUrl || '');
+  const mapPageUrl = buildAppPageUrl(primaryUrl, { tab: 'table', view: 'map' });
+  const dashboardPageUrl = buildAppPageUrl(primaryUrl, { tab: 'dashboard' });
 
   const lines = [
     `📌 ลิงก์เข้าใช้งาน: ${title}`,
     `👤 เจ้าของพอร์ต: ${owner}`,
-    `🌐 เข้าสู่ระบบ (App URL): ${primaryUrl}`,
+    `🌐 หน้าหลักตารางข้อมูล: ${primaryUrl}`,
   ];
 
+  if (dashboardPageUrl) {
+    lines.push(`📈 หน้าแดชบอร์ด KPI: ${dashboardPageUrl}`);
+  }
+  if (mapPageUrl) {
+    lines.push(`🛰️ แผนที่พิกัดดาวเทียม: ${mapPageUrl}`);
+  }
   if (sheetUrl) {
     lines.push(`📊 Google Sheets บัญชีข้อมูล: ${sheetUrl}`);
   }
@@ -167,6 +395,6 @@ export const buildShareInviteMessage = (
     lines.push(`📁 Google Drive เอกสาร/โฉนด: ${driveUrl}`);
   }
 
-  lines.push(`💡 เข้าใช้งานได้ทั้งบนมือถือและคอมพิวเตอร์ (แนะนำเปิดผ่าน Chrome / Safari)`);
+  lines.push(`⚡ รองรับการอัปเดตข้อมูลแบบเรียลไทม์ทั้งบนมือถือและคอมพิวเตอร์ (แนะนำ Chrome / Safari)`);
   return lines.join('\n');
 };

@@ -29,6 +29,10 @@ import { PortfolioSettings, AppFontSize } from '../types/land';
 import { DEFAULT_SYSTEM_LINKS } from '../data/defaultLandData';
 import { getUserRole, ROLE_DEFINITIONS } from '../services/rbac';
 import {
+  APP_PAGE_LINKS,
+  AppPageTab,
+  SettingsSectionTab,
+  buildAppPageUrl,
   buildGoogleSheetUrl,
   copyTextSafely,
   getPrimarySystemUrl,
@@ -38,6 +42,10 @@ import {
 interface NavbarProps {
   activeTab: 'dashboard' | 'table' | 'reports' | 'simulator' | 'artifact' | 'settings';
   setActiveTab: (tab: 'dashboard' | 'table' | 'reports' | 'simulator' | 'artifact' | 'settings') => void;
+  onNavigatePage?: (
+    tab: AppPageTab,
+    options?: { view?: 'map' | 'table'; section?: SettingsSectionTab }
+  ) => void;
   user: User | null;
   onLogin: () => void;
   onLogout: () => void;
@@ -54,6 +62,12 @@ interface NavbarProps {
     sheetUrl?: string;
     lastSynced?: string;
   } | null;
+  cloudSyncState?: {
+    status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'error';
+    lastSyncedAt?: string;
+    lastUpdatedBy?: string | null;
+    errorMessage?: string;
+  } | null;
   onOpenSystemLinks?: () => void;
 }
 
@@ -67,6 +81,7 @@ const FONT_OPTIONS: { id: AppFontSize; label: string; percent: string; desc: str
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   setActiveTab,
+  onNavigatePage,
   user,
   onLogin,
   onLogout,
@@ -78,6 +93,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleTheme,
   isSyncing,
   sheetSyncStatus,
+  cloudSyncState,
   onOpenSystemLinks,
 }) => {
   const [showFontMenu, setShowFontMenu] = useState(false);
@@ -316,8 +332,15 @@ export const Navbar: React.FC<NavbarProps> = ({
                   {/* Primary App URL */}
                   {primaryAppUrl && (
                     <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-1.5">
-                      <div className="text-[11px] font-semibold text-emerald-400">
-                        ลิงก์เข้าแอปหลัก (แชร์ให้ทีม)
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-emerald-400">
+                          ลิงก์เข้าแอปหลัก (Vercel / แชร์ทีม)
+                        </span>
+                        {cloudSyncState?.status === 'synced' && (
+                          <span className="text-[10px] font-semibold text-teal-300">
+                            ● Real-Time
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-mono text-slate-300 truncate" title={primaryAppUrl}>
                         {primaryAppUrl}
@@ -349,6 +372,72 @@ export const Navbar: React.FC<NavbarProps> = ({
                           <ExternalLink className="w-3 h-3" />
                           <span>เปิด</span>
                         </a>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Direct Links to Every Page */}
+                  {primaryAppUrl && (
+                    <div className="space-y-1 pt-1 border-t border-slate-800">
+                      <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider px-0.5">
+                        ลิงก์ด่วนทุกหน้าในระบบ ({APP_PAGE_LINKS.length})
+                      </div>
+                      <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                        {APP_PAGE_LINKS.map((pageItem) => {
+                          const pageHref = buildAppPageUrl(primaryAppUrl, {
+                            tab: pageItem.tab,
+                            view: pageItem.view,
+                            section: pageItem.section,
+                          });
+                          return (
+                            <div
+                              key={pageItem.id}
+                              className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg hover:bg-slate-800/80 transition-colors"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowLinksMenu(false);
+                                  if (onNavigatePage) {
+                                    onNavigatePage(pageItem.tab, {
+                                      view: pageItem.view,
+                                      section: pageItem.section,
+                                    });
+                                  } else {
+                                    setActiveTab(pageItem.tab);
+                                  }
+                                }}
+                                className="flex-1 text-left text-[11px] text-slate-200 hover:text-emerald-400 truncate cursor-pointer"
+                                title={pageHref}
+                              >
+                                {pageItem.labelThai}
+                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickCopyLink(pageHref, `nav-${pageItem.id}`)}
+                                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                                  title={`คัดลอกลิงก์หน้า: ${pageItem.labelThai}`}
+                                >
+                                  {copiedLinkId === `nav-${pageItem.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <a
+                                  href={pageHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1 text-slate-400 hover:text-emerald-400"
+                                  title="เปิดลิงก์หน้านี้ในแท็บใหม่"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -508,7 +597,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
                   </div>
                   <div className="text-[10px] text-emerald-400 flex items-center">
-                    <CloudCheck className="w-3 h-3 mr-1" /> ซิงค์ทีมคลาวด์
+                    <CloudCheck className="w-3 h-3 mr-1" />
+                    {cloudSyncState?.status === 'synced'
+                      ? 'ซิงค์เรียลไทม์เปิดอยู่'
+                      : cloudSyncState?.status === 'syncing'
+                        ? 'กำลังซิงค์คลาวด์...'
+                        : 'ซิงค์ทีมคลาวด์'}
                   </div>
                 </div>
                 <button

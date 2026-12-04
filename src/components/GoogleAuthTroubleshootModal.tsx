@@ -52,6 +52,7 @@ export const GoogleAuthTroubleshootModal: React.FC<GoogleAuthTroubleshootModalPr
   const sampleEnvText = `VITE_FIREBASE_API_KEY=${activeFirebaseConfig.apiKey || ''}
 VITE_FIREBASE_AUTH_DOMAIN=${authDomain}
 VITE_FIREBASE_PROJECT_ID=${projectId}
+VITE_FIREBASE_DATABASE_ID=${activeFirebaseConfig.firestoreDatabaseId || ''}
 VITE_FIREBASE_APP_ID=${activeFirebaseConfig.appId || ''}
 VITE_FIREBASE_STORAGE_BUCKET=${activeFirebaseConfig.storageBucket || `${projectId}.firebasestorage.app`}
 VITE_FIREBASE_MESSAGING_SENDER_ID=${activeFirebaseConfig.messagingSenderId || ''}

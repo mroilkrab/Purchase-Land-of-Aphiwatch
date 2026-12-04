@@ -1,0 +1,155 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMemberDocId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 200 && id.matches('^[a-zA-Z0-9_.+\\-]+@[a-zA-Z0-9\\-]+\\.[a-zA-Z0-9.\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'aspowernetwork@gmail.com';
+    }
+
+    function isActiveMember() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/portfolio_members/$(request.auth.token.email)) &&
+        get(/databases/$(database)/documents/portfolio_members/$(request.auth.token.email)).data.status == 'active';
+    }
+
+    function canEditSharedPortfolio() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/portfolio_members/$(request.auth.token.email)) &&
+        get(/databases/$(database)/documents/portfolio_members/$(request.auth.token.email)).data.status == 'active' &&
+        get(/databases/$(database)/documents/portfolio_members/$(request.auth.token.email)).data.role in ['owner', 'editor']
+      );
+    }
+
+    function isValidPortfolioSnapshot(data) {
+      return data.keys().hasAll(['plots', 'settings', 'updatedAt', 'clientUpdatedAtMs', 'senderSessionId']) &&
+        data.keys().hasOnly([
+          'plots',
+          'settings',
+          'updatedAt',
+          'clientTimestamp',
+          'clientUpdatedAtMs',
+          'senderSessionId',
+          'updatedByEmail'
+        ]) &&
+        data.plots is list &&
+        data.plots.size() <= 500 &&
+        (data.plots.size() == 0 || data.plots[0] is map) &&
+        data.settings is map &&
+        data.updatedAt == request.time &&
+        (!('clientTimestamp' in data) || (data.clientTimestamp is string && data.clientTimestamp.size() <= 64)) &&
+        (data.clientUpdatedAtMs is int || data.clientUpdatedAtMs is float) &&
+        data.senderSessionId is string &&
+        data.senderSessionId.size() >= 1 &&
+        data.senderSessionId.size() <= 64 &&
+        data.senderSessionId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (!('updatedByEmail' in data) || data.updatedByEmail == null || (
+          data.updatedByEmail is string &&
+          data.updatedByEmail.size() <= 200 &&
+          data.updatedByEmail == request.auth.token.email
+        ));
+    }
+
+    function isValidPortfolioMember(data, memberId) {
+      return data.keys().hasAll(['email', 'role', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'role', 'status', 'updatedAt']) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 200 &&
+        data.email == memberId &&
+        data.role in ['owner', 'editor', 'viewer'] &&
+        data.status in ['active', 'pending', 'revoked'] &&
+        data.updatedAt == request.time;
+    }
+
+    match /land_portfolios/{portfolioId} {
+      allow get: if isValidId(portfolioId) && (
+        isBootstrappedAdmin() ||
+        (isVerifiedUser() && portfolioId == request.auth.uid) ||
+        (portfolioId == 'apiwat_portfolio_shared' && isActiveMember())
+      );
+
+      allow list: if false;
+
+      allow create: if isValidId(portfolioId) &&
+        isValidPortfolioSnapshot(incoming()) && (
+          isBootstrappedAdmin() ||
+          (isVerifiedUser() && portfolioId == request.auth.uid) ||
+          (portfolioId == 'apiwat_portfolio_shared' && canEditSharedPortfolio())
+        );
+
+      allow update: if isValidId(portfolioId) &&
+        isValidPortfolioSnapshot(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'plots',
+          'settings',
+          'updatedAt',
+          'clientTimestamp',
+          'clientUpdatedAtMs',
+          'senderSessionId',
+          'updatedByEmail'
+        ]) && (
+          isBootstrappedAdmin() ||
+          (isVerifiedUser() && portfolioId == request.auth.uid) ||
+          (portfolioId == 'apiwat_portfolio_shared' && canEditSharedPortfolio())
+        );
+
+      allow delete: if isValidId(portfolioId) && (
+        isBootstrappedAdmin() ||
+        (isVerifiedUser() && portfolioId == request.auth.uid)
+      );
+    }
+
+    match /portfolio_members/{memberId} {
+      allow get: if isValidMemberDocId(memberId) && (
+        isBootstrappedAdmin() ||
+        (isVerifiedUser() && request.auth.token.email == memberId)
+      );
+
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isValidMemberDocId(memberId) &&
+        isBootstrappedAdmin() &&
+        isValidPortfolioMember(incoming(), memberId);
+
+      allow update: if isValidMemberDocId(memberId) &&
+        isBootstrappedAdmin() &&
+        isValidPortfolioMember(incoming(), memberId) &&
+        incoming().email == existing().email &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'updatedAt']);
+
+      allow delete: if isValidMemberDocId(memberId) && isBootstrappedAdmin();
+    }
+  }
+}

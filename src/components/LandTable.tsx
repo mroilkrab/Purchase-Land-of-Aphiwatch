@@ -59,6 +59,7 @@ interface LandTableProps {
   focusedMapPlotId?: string | null;
   mapFocusNonce?: number;
   tableResetNonce?: number;
+  onViewModeChange?: (mode: 'table' | 'cards' | 'map') => void;
   onEditPlot: (plot: LandPlot) => void;
   onDeletePlot: (plotId: string) => void;
   onDuplicatePlot: (plot: LandPlot) => void;
@@ -93,6 +94,7 @@ export const LandTable: React.FC<LandTableProps> = ({
   focusedMapPlotId,
   mapFocusNonce,
   tableResetNonce,
+  onViewModeChange,
   onEditPlot,
   onDeletePlot,
   onDuplicatePlot,
@@ -112,14 +114,14 @@ export const LandTable: React.FC<LandTableProps> = ({
 
   // View mode: 'table' (full spreadsheet), 'cards' (responsive grid), or 'map' (embedded satellite map)
   const [viewMode, setViewMode] = useState<'table' | 'cards' | 'map'>(() =>
-    mapFocusNonce && mapFocusNonce > 0 && focusedMapPlotId ? 'map' : 'table'
+    mapFocusNonce && mapFocusNonce > 0 ? 'map' : 'table'
   );
   const [localFocusedPlotId, setLocalFocusedPlotId] = useState<string | null>(focusedMapPlotId || null);
   const [localFocusNonce, setLocalFocusNonce] = useState<number>(mapFocusNonce || 0);
 
   useEffect(() => {
-    if (mapFocusNonce && mapFocusNonce > 0 && focusedMapPlotId) {
-      setLocalFocusedPlotId(focusedMapPlotId);
+    if (mapFocusNonce && mapFocusNonce > 0) {
+      setLocalFocusedPlotId(focusedMapPlotId || null);
       setLocalFocusNonce(mapFocusNonce);
       setViewMode('map');
     }
@@ -130,6 +132,10 @@ export const LandTable: React.FC<LandTableProps> = ({
       setViewMode('table');
     }
   }, [tableResetNonce]);
+
+  useEffect(() => {
+    onViewModeChange?.(viewMode);
+  }, [viewMode, onViewModeChange]);
 
   const handleOpenPlotInTableMap = (plot: LandPlot) => {
     setLocalFocusedPlotId(plot.id);

@@ -55,7 +55,8 @@ import {
   loadFromFirestore, 
   googleSignIn, 
   getDomainDiagnosticInfo,
-  parseGoogleAuthError
+  parseGoogleAuthError,
+  SHARED_PORTFOLIO_DOC_ID
 } from '../services/firebaseAuth';
 
 import { exportToJsonFile, exportToCsvFile, formatCurrency, formatThaiArea } from '../services/storage';
@@ -81,6 +82,7 @@ import { runHybridSync, HybridSyncResult } from '../services/hybridStorage';
 import { GoogleApiStatusCard } from './GoogleApiStatusCard';
 import { LocalBackupRestoreCard } from './LocalBackupRestoreCard';
 import { SystemLinksManager } from './SystemLinksManager';
+import { AppPageTab, SettingsSectionTab } from '../utils/systemLinks';
 
 interface SettingsAndBackupProps {
   settings: PortfolioSettings;
@@ -91,9 +93,19 @@ interface SettingsAndBackupProps {
   user: User | null;
   onLoginGoogle: () => void;
   onNavigateToTable?: () => void;
+  onNavigatePage?: (
+    tab: AppPageTab,
+    options?: { view?: 'map' | 'table'; section?: SettingsSectionTab }
+  ) => void;
   onOpenGoogleAuthTroubleshoot?: () => void;
   initialTab?: 'storage' | 'links' | 'csv' | 'general' | 'hybrid' | 'permissions';
   initialTabNonce?: number;
+  cloudSyncState?: {
+    status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'error';
+    lastSyncedAt?: string;
+    lastUpdatedBy?: string | null;
+    errorMessage?: string;
+  } | null;
 }
 
 export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
@@ -105,9 +117,11 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
   user,
   onLoginGoogle,
   onNavigateToTable,
+  onNavigatePage,
   onOpenGoogleAuthTroubleshoot,
   initialTab,
   initialTabNonce,
+  cloudSyncState,
 }) => {
   const [formData, setFormData] = useState<PortfolioSettings>(settings);
   const [existingSheetId, setExistingSheetId] = useState(settings.googleSheetId || '');
@@ -586,13 +600,16 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
 
   // Firestore Cloud Backup
   const handleSyncFirestore = async () => {
+    if (!user) {
+      onLoginGoogle();
+      return;
+    }
     try {
       setFirestoreSyncing(true);
       setFirestoreError(null);
       setFirestoreSuccessMsg(null);
 
-      const userId = user?.uid || 'apiwat_portfolio_shared';
-      const res = await syncToFirestore(userId, plots, formData);
+      const res = await syncToFirestore(SHARED_PORTFOLIO_DOC_ID, plots, formData);
       setFirestoreSuccessMsg(`สำรองข้อมูลขึ้น Firebase Firestore สำเร็จแล้ว เมื่อ ${res.timestamp}`);
     } catch (err: any) {
       console.error('Firestore sync error:', err);
@@ -1161,7 +1178,18 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
 
                 <div className="text-xs text-slate-400 space-y-1">
                   <div>ผู้ดูแล: <span className="font-mono text-slate-300">{user?.displayName || user?.email || 'บัญชีเครื่องปัจจุบัน'}</span></div>
-                  <div>สถานะการซิงค์: <span className="text-slate-300">{firestoreSuccessMsg || 'พร้อมซิงค์ข้อมูลขึ้นคลาวด์'}</span></div>
+                  <div>
+                    สถานะ Real-Time:{' '}
+                    <span className="text-slate-300">
+                      {cloudSyncState?.status === 'synced'
+                        ? `ซิงค์เรียลไทม์อัตโนมัติ (ล่าสุด ${cloudSyncState.lastSyncedAt || 'เมื่อสักครู่'})`
+                        : cloudSyncState?.status === 'syncing'
+                          ? 'กำลังอัปเดตข้อมูลขึ้นคลาวด์...'
+                          : cloudSyncState?.status === 'error'
+                            ? `มีข้อผิดพลาด: ${cloudSyncState.errorMessage || 'ตรวจสอบสิทธิ์ Firestore'}`
+                            : firestoreSuccessMsg || 'พร้อมซิงค์ข้อมูลขึ้นคลาวด์ทันทีเมื่อเข้าสู่ระบบ'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex gap-2 pt-1">
@@ -1674,6 +1702,8 @@ export const SettingsAndBackup: React.FC<SettingsAndBackupProps> = ({
             setD1Config(updatedD1);
             saveD1Config(updatedD1);
           }}
+          onNavigatePage={onNavigatePage}
+          cloudSyncState={cloudSyncState}
         />
       )}
 

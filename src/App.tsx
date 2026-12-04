@@ -1,28 +1,39 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { User } from 'firebase/auth';
-import { 
-  loadPlotsFromStorage, 
-  savePlotsToStorage, 
-  loadSettingsFromStorage, 
-  saveSettingsToStorage, 
-  resetDataToDefault, 
+import {
+  loadPlotsFromStorage,
+  savePlotsToStorage,
+  loadSettingsFromStorage,
+  saveSettingsToStorage,
+  resetDataToDefault,
   calculateKPIs,
   exportToCsvFile,
   loadPlotsFromIndexedDB,
-  loadSettingsFromIndexedDB
+  loadSettingsFromIndexedDB,
 } from './services/storage';
 import { subscribeRealtimeSync } from './utils/realtimeSync';
-import { 
-  initAuth, 
-  googleSignIn, 
-  logoutGoogle, 
-  getAccessToken, 
-  getSheetsAccessToken, 
-  hasGrantedSheetsScope, 
-  connectGoogleSheetsScope, 
-  isInsufficientScopesError, 
-  GoogleAuthErrorInfo, 
-  parseGoogleAuthError 
+import {
+  parseRouteFromLocation,
+  syncRouteToUrl,
+  AppPageTab,
+  SettingsSectionTab,
+} from './utils/systemLinks';
+import {
+  initAuth,
+  googleSignIn,
+  logoutGoogle,
+  getSheetsAccessToken,
+  hasGrantedSheetsScope,
+  connectGoogleSheetsScope,
+  isInsufficientScopesError,
+  GoogleAuthErrorInfo,
+  parseGoogleAuthError,
+  testFirestoreConnection,
+  syncToFirestore,
+  subscribeFirestorePortfolio,
+  mergeIncomingFirestorePlots,
+  syncPortfolioMembersToFirestore,
+  SHARED_PORTFOLIO_DOC_ID,
 } from './services/firebaseAuth';
 
 import { createGoogleSheet, updateExistingGoogleSheet } from './services/googleSheets';
@@ -41,12 +52,24 @@ import { LandDetailModal } from './components/LandDetailModal';
 import { GoogleAuthTroubleshootModal } from './components/GoogleAuthTroubleshootModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickActionFab } from './components/QuickActionFab';
-import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
+import { CheckCircle2 } from 'lucide-react';
+
+export interface CloudRealtimeSyncState {
+  status: 'disconnected' | 'connecting' | 'syncing' | 'synced' | 'error';
+  lastSyncedAt?: string;
+  lastUpdatedBy?: string | null;
+  errorMessage?: string;
+}
 
 export default function App() {
+  const initialRoute = useRef(parseRouteFromLocation()).current;
+
   const [plots, setPlots] = useState<LandPlot[]>(() => loadPlotsFromStorage());
   const [settings, setSettings] = useState<PortfolioSettings>(() => loadSettingsFromStorage());
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'table' | 'reports' | 'simulator' | 'artifact' | 'settings'>('table');
+  const [activeTab, setActiveTab] = useState<AppPageTab>(initialRoute.tab);
+  const [tableViewMode, setTableViewMode] = useState<'table' | 'cards' | 'map'>(
+    initialRoute.openMap ? 'map' : 'table'
+  );
 
   // Modals state
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -56,37 +79,119 @@ export default function App() {
   const [tableStatusFilter, setTableStatusFilter] = useState<string>('all');
   const [authErrorInfo, setAuthErrorInfo] = useState<GoogleAuthErrorInfo | null>(null);
   const [isAuthTroubleshootOpen, setIsAuthTroubleshootOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'storage' | 'links' | 'csv' | 'general' | 'hybrid' | 'permissions'>('storage');
-  const [settingsTabNonce, setSettingsTabNonce] = useState(0);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsSectionTab>(
+    initialRoute.settingsSection
+  );
+  const [settingsTabNonce, setSettingsTabNonce] = useState(initialRoute.tab === 'settings' ? 1 : 0);
 
   // Real-time cross-page navigation & focus state
-  const [focusedMapPlotId, setFocusedMapPlotId] = useState<string | null>(null);
-  const [mapFocusNonce, setMapFocusNonce] = useState(0);
+  const [focusedMapPlotId, setFocusedMapPlotId] = useState<string | null>(initialRoute.plotId);
+  const [mapFocusNonce, setMapFocusNonce] = useState(initialRoute.openMap ? 1 : 0);
   const [tableViewResetNonce, setTableViewResetNonce] = useState(0);
-  const [simulatorPlotId, setSimulatorPlotId] = useState<string | null>(null);
-  const [simulatorFocusNonce, setSimulatorFocusNonce] = useState(0);
+  const [simulatorPlotId, setSimulatorPlotId] = useState<string | null>(
+    initialRoute.tab === 'simulator' ? initialRoute.plotId : null
+  );
+  const [simulatorFocusNonce, setSimulatorFocusNonce] = useState(
+    initialRoute.tab === 'simulator' && initialRoute.plotId ? 1 : 0
+  );
   const [lastSavedMapPlot, setLastSavedMapPlot] = useState<LandPlot | null>(null);
 
-  // Auth state
+  // Auth & Real-Time Firestore Cloud Sync state
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncState, setCloudSyncState] = useState<CloudRealtimeSyncState>({
+    status: 'disconnected',
+  });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Refs for echo-free real-time Firestore sync
+  const plotsRef = useRef<LandPlot[]>(plots);
+  const settingsRef = useRef<PortfolioSettings>(settings);
+  const userRef = useRef<User | null>(user);
+  const lastLocalMutationMsRef = useRef<number>(0);
+  const firestoreSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasSeededCloudRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    plotsRef.current = plots;
+  }, [plots]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  // Keep browser URL query params synchronized with the active page & view (works seamlessly on Vercel & AI Studio)
+  useEffect(() => {
+    syncRouteToUrl({
+      tab: activeTab,
+      view: activeTab === 'table' && tableViewMode === 'map' ? 'map' : undefined,
+      plotId:
+        activeTab === 'table' && tableViewMode === 'map'
+          ? focusedMapPlotId
+          : activeTab === 'simulator'
+            ? simulatorPlotId
+            : null,
+      section: activeTab === 'settings' ? settingsInitialTab : undefined,
+    });
+  }, [activeTab, tableViewMode, focusedMapPlotId, simulatorPlotId, settingsInitialTab]);
+
+  // Listen to browser Back/Forward navigation
+  useEffect(() => {
+    const handlePopState = () => {
+      const parsed = parseRouteFromLocation();
+      setActiveTab(parsed.tab);
+      if (parsed.tab === 'settings') {
+        setSettingsInitialTab(parsed.settingsSection);
+        setSettingsTabNonce((n) => n + 1);
+      }
+      if (parsed.tab === 'table') {
+        if (parsed.openMap) {
+          setFocusedMapPlotId(parsed.plotId);
+          setMapFocusNonce((n) => n + 1);
+          setTableViewMode('map');
+        } else {
+          setTableViewResetNonce((n) => n + 1);
+          setTableViewMode('table');
+        }
+      }
+      if (parsed.tab === 'simulator' && parsed.plotId) {
+        setSimulatorPlotId(parsed.plotId);
+        setSimulatorFocusNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Validate Firestore connectivity once on startup
+  useEffect(() => {
+    testFirestoreConnection().catch(() => {});
+  }, []);
 
   // Hydrate full data with unstripped images from IndexedDB on startup
   useEffect(() => {
     let isMounted = true;
-    loadPlotsFromIndexedDB().then((dbPlots) => {
-      if (isMounted && dbPlots && dbPlots.length > 0) {
-        setPlots(dbPlots);
-      }
-    }).catch((err) => {
-      console.warn('Initial IndexedDB plots hydration note:', err);
-    });
+    loadPlotsFromIndexedDB()
+      .then((dbPlots) => {
+        if (isMounted && dbPlots && dbPlots.length > 0) {
+          setPlots(dbPlots);
+        }
+      })
+      .catch((err) => {
+        console.warn('Initial IndexedDB plots hydration note:', err);
+      });
 
-    loadSettingsFromIndexedDB().then((dbSettings) => {
-      if (isMounted && dbSettings) {
-        setSettings((prev) => ({ ...prev, ...dbSettings }));
-      }
-    }).catch(() => {});
+    loadSettingsFromIndexedDB()
+      .then((dbSettings) => {
+        if (isMounted && dbSettings) {
+          setSettings((prev) => ({ ...prev, ...dbSettings }));
+        }
+      })
+      .catch(() => {});
 
     return () => {
       isMounted = false;
@@ -126,6 +231,151 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  // Push local mutations to Firestore in real time whenever authenticated
+  const scheduleFirestoreAutoSync = useCallback(
+    (nextPlots: LandPlot[], nextSettings: PortfolioSettings) => {
+      const mutationMs = Date.now();
+      lastLocalMutationMsRef.current = mutationMs;
+
+      if (!userRef.current) return;
+
+      if (firestoreSyncTimerRef.current) {
+        clearTimeout(firestoreSyncTimerRef.current);
+      }
+
+      setCloudSyncState((prev) => ({
+        ...prev,
+        status: 'syncing',
+        errorMessage: undefined,
+      }));
+
+      firestoreSyncTimerRef.current = setTimeout(async () => {
+        try {
+          const res = await syncToFirestore(
+            SHARED_PORTFOLIO_DOC_ID,
+            nextPlots,
+            nextSettings,
+            mutationMs
+          );
+          setCloudSyncState({
+            status: 'synced',
+            lastSyncedAt: res.timestamp,
+            lastUpdatedBy: userRef.current?.email || null,
+          });
+        } catch (err: any) {
+          setCloudSyncState((prev) => ({
+            ...prev,
+            status: 'error',
+            errorMessage: err?.message || 'ซิงค์ Firestore แบบเรียลไทม์ไม่สำเร็จ',
+          }));
+        }
+      }, 350);
+    },
+    []
+  );
+
+  // Live Firestore onSnapshot listener (only attached when auth is ready & user is signed in)
+  useEffect(() => {
+    if (!authReady || !user) {
+      hasSeededCloudRef.current = false;
+      setCloudSyncState({ status: 'disconnected' });
+      return;
+    }
+
+    setCloudSyncState({ status: 'connecting' });
+
+    const unsubscribeSnapshot = subscribeFirestorePortfolio(
+      SHARED_PORTFOLIO_DOC_ID,
+      (payload) => {
+        // First connection and doc doesn't exist yet -> seed cloud with current local portfolio
+        if (!payload.exists) {
+          if (!hasSeededCloudRef.current) {
+            hasSeededCloudRef.current = true;
+            const nowMs = Date.now();
+            lastLocalMutationMsRef.current = nowMs;
+            syncToFirestore(
+              SHARED_PORTFOLIO_DOC_ID,
+              plotsRef.current,
+              settingsRef.current,
+              nowMs
+            )
+              .then((res) => {
+                setCloudSyncState({
+                  status: 'synced',
+                  lastSyncedAt: res.timestamp,
+                  lastUpdatedBy: user.email || null,
+                });
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+
+        // Ignore stale snapshots older than a recent local mutation
+        if (
+          lastLocalMutationMsRef.current > 0 &&
+          payload.clientUpdatedAtMs > 0 &&
+          payload.clientUpdatedAtMs < lastLocalMutationMsRef.current
+        ) {
+          setCloudSyncState((prev) => ({
+            ...prev,
+            status: 'synced',
+            lastSyncedAt: prev.lastSyncedAt || new Date().toLocaleTimeString('th-TH'),
+          }));
+          return;
+        }
+
+        let didApplyUpdate = false;
+
+        if (payload.plots && payload.plots.length > 0) {
+          const mergedPlots = mergeIncomingFirestorePlots(payload.plots, plotsRef.current);
+          setPlots(mergedPlots);
+          savePlotsToStorage(mergedPlots, true);
+          didApplyUpdate = true;
+        }
+
+        if (payload.settings) {
+          const mergedSettings: PortfolioSettings = {
+            ...settingsRef.current,
+            ...payload.settings,
+          };
+          setSettings(mergedSettings);
+          saveSettingsToStorage(mergedSettings, true);
+          didApplyUpdate = true;
+        }
+
+        const timeStr = new Date().toLocaleTimeString('th-TH');
+        setCloudSyncState({
+          status: 'synced',
+          lastSyncedAt: timeStr,
+          lastUpdatedBy: payload.updatedByEmail || user.email || null,
+        });
+
+        if (didApplyUpdate && lastLocalMutationMsRef.current > 0 && !payload.fromCache) {
+          setToastMessage(
+            `⚡ อัปเดตข้อมูลเรียลไทม์จากคลาวด์${payload.updatedByEmail ? ` (${payload.updatedByEmail})` : ''}`
+          );
+          setTimeout(() => {
+            setToastMessage((curr) => (curr?.startsWith('⚡ อัปเดตข้อมูลเรียลไทม์') ? null : curr));
+          }, 3500);
+        }
+      },
+      (errInfo) => {
+        setCloudSyncState({
+          status: 'error',
+          errorMessage: errInfo.error,
+        });
+      }
+    );
+
+    return () => {
+      unsubscribeSnapshot();
+      if (firestoreSyncTimerRef.current) {
+        clearTimeout(firestoreSyncTimerRef.current);
+      }
+    };
+  }, [authReady, user]);
+
   // Keep open detail/edit modals synced in real time when plots update
   useEffect(() => {
     setSelectedPlotForDetail((prev) => (prev ? plots.find((p) => p.id === prev.id) || null : null));
@@ -150,6 +400,7 @@ export default function App() {
     const updated: PortfolioSettings = { ...settings, theme: nextTheme };
     setSettings(updated);
     saveSettingsToStorage(updated);
+    scheduleFirestoreAutoSync(plotsRef.current, updated);
     showToast(nextTheme === 'light' ? '☀️ เปิดใช้งานโหมดสว่าง (Light Mode)' : '🌙 เปิดใช้งานโหมดมืด (Dark Mode)');
   };
 
@@ -164,7 +415,7 @@ export default function App() {
     status: 'idle',
     message: settings.googleSheetId
       ? 'เชื่อมต่อ Google Sheet แล้ว ข้อมูลจะซิงค์อัตโนมัติเมื่อ เพิ่ม, แก้ไข หรือ ลบ'
-      : 'เข้าสู่ระบบ Google เพื่อเปิดใช้งานระบบอัปเดต Google Sheet อัตโนมัติ',
+      : 'เข้าสู่ระบบ Google เพื่อเปิดใช้งานระบบอัปเดต Google Sheet และ Real-Time Cloud อัตโนมัติ',
     sheetUrl: settings.googleSheetId ? `https://docs.google.com/spreadsheets/d/${settings.googleSheetId}` : undefined,
   });
 
@@ -181,6 +432,7 @@ export default function App() {
     setSelectedPlotForDetail(null);
     setFocusedMapPlotId(plot.id);
     setMapFocusNonce((n) => n + 1);
+    setTableViewMode('map');
     setActiveTab('table');
   };
 
@@ -190,6 +442,27 @@ export default function App() {
       setSimulatorFocusNonce((n) => n + 1);
     }
     setActiveTab('simulator');
+  };
+
+  const handleNavigateToPage = (
+    tab: AppPageTab,
+    options?: { view?: 'map' | 'table'; section?: SettingsSectionTab }
+  ) => {
+    if (tab === 'settings') {
+      setSettingsInitialTab(options?.section || 'storage');
+      setSettingsTabNonce((n) => n + 1);
+    }
+    if (tab === 'table') {
+      if (options?.view === 'map') {
+        setFocusedMapPlotId(null);
+        setMapFocusNonce((n) => n + 1);
+        setTableViewMode('map');
+      } else {
+        setTableViewResetNonce((n) => n + 1);
+        setTableViewMode('table');
+      }
+    }
+    setActiveTab(tab);
   };
 
   // Sync HTML font scale attribute and style whenever settings.fontSize changes
@@ -209,6 +482,7 @@ export default function App() {
     const updated = { ...settings, fontSize: size };
     setSettings(updated);
     saveSettingsToStorage(updated);
+    scheduleFirestoreAutoSync(plotsRef.current, updated);
     const labelMap: Record<string, string> = {
       sm: 'กะทัดรัด (88%)',
       base: 'มาตรฐาน (100%)',
@@ -267,6 +541,7 @@ export default function App() {
             const newSettings = { ...settings, googleSheetId: currentSheetId };
             setSettings(newSettings);
             saveSettingsToStorage(newSettings);
+            scheduleFirestoreAutoSync(currentPlots, newSettings);
           } else {
             throw updateErr;
           }
@@ -278,6 +553,7 @@ export default function App() {
         const newSettings = { ...settings, googleSheetId: currentSheetId };
         setSettings(newSettings);
         saveSettingsToStorage(newSettings);
+        scheduleFirestoreAutoSync(currentPlots, newSettings);
       }
 
       const timeStr = new Date().toLocaleTimeString('th-TH');
@@ -293,7 +569,7 @@ export default function App() {
       const isScopeErr = isInsufficientScopesError(err);
       const errMsg = isScopeErr
         ? 'บัญชี Google ยังไม่ได้อนุญาตสิทธิ์ Google Sheets (กดยืนยันสิทธิ์ Google Sheets เพื่อเริ่มการซิงค์)'
-        : (err.message || 'โปรดตรวจสอบการเชื่อมต่อ');
+        : err.message || 'โปรดตรวจสอบการเชื่อมต่อ';
 
       setSheetSyncStatus((prev) => ({
         ...prev,
@@ -316,11 +592,9 @@ export default function App() {
         return;
       }
 
-      // Check if we have granted sheets scope yet
       let token = await getSheetsAccessToken();
       const hasScope = hasGrantedSheetsScope();
 
-      // If user hasn't granted sheets scope yet, prompt directly on this click!
       if (!token || !hasScope) {
         showToast('🔑 กรุณากดยืนยันอนุญาตสิทธิ์ Google Sheets ในหน้าต่างป๊อปอัป...');
         const authRes = await googleSignIn({ requestSheetsScope: true });
@@ -376,15 +650,16 @@ export default function App() {
     }
   };
 
-
   // Auth listener
   useEffect(() => {
     const unsubscribe = initAuth(
       (authedUser: User) => {
         setUser(authedUser);
+        setAuthReady(true);
       },
       () => {
         setUser(null);
+        setAuthReady(true);
       }
     );
     return () => {
@@ -397,10 +672,10 @@ export default function App() {
       const res = await googleSignIn();
       if (res?.user) {
         setUser(res.user);
+        setAuthReady(true);
         setAuthErrorInfo(null);
         setIsAuthTroubleshootOpen(false);
-        showToast(`ยินดีต้อนรับคุณ ${res.user.displayName || res.user.email}`);
-        // If we have plots, offer or perform initial sync
+        showToast(`ยินดีต้อนรับคุณ ${res.user.displayName || res.user.email} (เปิดซิงค์คลาวด์เรียลไทม์แล้ว)`);
         syncPlotsToGoogleSheet(plots, 'เข้าสู่ระบบสำเร็จ ซิงค์ข้อมูล');
       }
     } catch (err: any) {
@@ -418,6 +693,7 @@ export default function App() {
     try {
       await logoutGoogle();
       setUser(null);
+      setCloudSyncState({ status: 'disconnected' });
       showToast('ออกจากระบบเรียบร้อยแล้ว');
     } catch (err) {
       console.error('Logout error:', err);
@@ -449,15 +725,14 @@ export default function App() {
 
     setPlots(updatedList);
     savePlotsToStorage(updatedList);
+    scheduleFirestoreAutoSync(updatedList, settingsRef.current);
     setIsFormOpen(false);
     setEditingPlot(null);
 
-    // If detail modal is open for this plot, update it too
     if (selectedPlotForDetail?.id === savedPlot.id) {
       setSelectedPlotForDetail(savedPlot);
     }
 
-    // Auto-update Google Sheet
     syncPlotsToGoogleSheet(
       updatedList,
       exists ? `แก้ไขแปลง #${savedPlot.orderNumber}` : `เพิ่มแปลงใหม่ #${savedPlot.orderNumber}`
@@ -473,12 +748,12 @@ export default function App() {
     const updated = plots.filter((p) => p.id !== plotId);
     setPlots(updated);
     savePlotsToStorage(updated);
+    scheduleFirestoreAutoSync(updated, settingsRef.current);
     if (selectedPlotForDetail?.id === plotId) {
       setSelectedPlotForDetail(null);
     }
     showToast(`ลบแปลงที่ดิน #${targetPlot?.orderNumber || ''} ออกจากระบบแล้ว`);
 
-    // Auto-update Google Sheet after deletion
     syncPlotsToGoogleSheet(updated, `ลบแปลง #${targetPlot?.orderNumber || ''}`);
   };
 
@@ -502,28 +777,30 @@ export default function App() {
     const updated = [...plots, duplicated];
     setPlots(updated);
     savePlotsToStorage(updated);
+    scheduleFirestoreAutoSync(updated, settingsRef.current);
     showToast(`คัดลอกเป็นแปลง #${nextOrder} สำเร็จ`);
 
-    // Auto-update Google Sheet after duplication
     syncPlotsToGoogleSheet(updated, `เพิ่มแปลงสำเนา #${nextOrder}`);
   };
 
   const handleResetData = () => {
-
     const { plots: defPlots, settings: defSettings } = resetDataToDefault();
     setPlots(defPlots);
     setSettings(defSettings);
-    showToast('คืนค่าข้อมูลเริ่มต้น 10 แปลงตามตารางของคุณอภิวัชร์แล้ว');
-    syncPlotsToGoogleSheet(defPlots, 'คืนค่าข้อมูลเริ่มต้น 10 แปลง');
+    scheduleFirestoreAutoSync(defPlots, defSettings);
+    showToast('คืนค่าข้อมูลเริ่มต้นตามตารางของคุณอภิวัชร์แล้ว');
+    syncPlotsToGoogleSheet(defPlots, 'คืนค่าข้อมูลเริ่มต้น');
   };
 
   const handleImportPlots = (importedPlots: LandPlot[], importedSettings?: PortfolioSettings) => {
+    const nextSettings = importedSettings || settingsRef.current;
     setPlots(importedPlots);
     savePlotsToStorage(importedPlots);
     if (importedSettings) {
       setSettings(importedSettings);
       saveSettingsToStorage(importedSettings);
     }
+    scheduleFirestoreAutoSync(importedPlots, nextSettings);
     showToast(`นำเข้าข้อมูลที่ดินสำเร็จ ${importedPlots.length} รายการ`);
     syncPlotsToGoogleSheet(importedPlots, `นำเข้าข้อมูล ${importedPlots.length} แปลง`);
   };
@@ -531,13 +808,17 @@ export default function App() {
   const handleUpdateSettings = (newSettings: PortfolioSettings) => {
     setSettings(newSettings);
     saveSettingsToStorage(newSettings);
+    scheduleFirestoreAutoSync(plotsRef.current, newSettings);
+    if (newSettings.authorizedUsers) {
+      syncPortfolioMembersToFirestore(newSettings.authorizedUsers).catch(() => {});
+    }
     setSheetSyncStatus((prev) => ({
       ...prev,
       sheetUrl: newSettings.googleSheetId
         ? `https://docs.google.com/spreadsheets/d/${newSettings.googleSheetId}`
         : undefined,
     }));
-    showToast('บันทึกการตั้งค่าระบบเรียบร้อย');
+    showToast('บันทึกการตั้งค่าระบบและลิงก์เรียบร้อย');
     syncPlotsToGoogleSheet(plots, 'อัปเดตการตั้งค่าระบบ');
   };
 
@@ -556,9 +837,11 @@ export default function App() {
           }
           if (tab === 'table') {
             setTableViewResetNonce((n) => n + 1);
+            setTableViewMode('table');
           }
           setActiveTab(tab);
         }}
+        onNavigatePage={handleNavigateToPage}
         user={user}
         onLogin={handleLogin}
         onLogout={handleLogout}
@@ -575,8 +858,9 @@ export default function App() {
         onFontSizeChange={handleFontSizeChange}
         theme={settings.theme || 'dark'}
         onToggleTheme={handleToggleTheme}
-        isSyncing={isSyncingSheet}
+        isSyncing={isSyncingSheet || cloudSyncState.status === 'syncing'}
         sheetSyncStatus={sheetSyncStatus}
+        cloudSyncState={cloudSyncState}
         onOpenSystemLinks={() => {
           setSettingsInitialTab('links');
           setSettingsTabNonce((n) => n + 1);
@@ -594,13 +878,13 @@ export default function App() {
             onNavigateToSimulator={(plotId) => handleOpenSimulatorForPlot(plotId)}
             onNavigateToTable={() => {
               setTableViewResetNonce((n) => n + 1);
+              setTableViewMode('table');
               setActiveTab('table');
             }}
             onNavigateToMap={(plotId) => {
-              if (plotId) {
-                setFocusedMapPlotId(plotId);
-                setMapFocusNonce((n) => n + 1);
-              }
+              setFocusedMapPlotId(plotId || null);
+              setMapFocusNonce((n) => n + 1);
+              setTableViewMode('map');
               setActiveTab('table');
             }}
             onNavigateToReports={() => setActiveTab('reports')}
@@ -613,6 +897,7 @@ export default function App() {
                 setTableSearchQuery(query);
               }
               setTableViewResetNonce((n) => n + 1);
+              setTableViewMode('table');
               setActiveTab('table');
             }}
           />
@@ -629,6 +914,7 @@ export default function App() {
             focusedMapPlotId={focusedMapPlotId}
             mapFocusNonce={mapFocusNonce}
             tableResetNonce={tableViewResetNonce}
+            onViewModeChange={setTableViewMode}
             onEditPlot={(plot) => {
               if (!hasPermission(currentUserRole, 'canEdit')) {
                 showToast('⚠️ สิทธิ์ของคุณคือ ผู้เข้าชม (Viewer) - ดูและพิมพ์รายงานได้เท่านั้น');
@@ -681,11 +967,7 @@ export default function App() {
         )}
 
         {activeTab === 'artifact' && (
-          <LiveArtifactView
-            plots={plots}
-            kpis={kpis}
-            settings={settings}
-          />
+          <LiveArtifactView plots={plots} kpis={kpis} settings={settings} />
         )}
 
         {activeTab === 'settings' && (
@@ -697,10 +979,16 @@ export default function App() {
             onImportPlots={handleImportPlots}
             user={user}
             onLoginGoogle={handleLogin}
-            onNavigateToTable={() => setActiveTab('table')}
+            onNavigateToTable={() => {
+              setTableViewResetNonce((n) => n + 1);
+              setTableViewMode('table');
+              setActiveTab('table');
+            }}
+            onNavigatePage={handleNavigateToPage}
             onOpenGoogleAuthTroubleshoot={() => setIsAuthTroubleshootOpen(true)}
             initialTab={settingsInitialTab}
             initialTabNonce={settingsTabNonce}
+            cloudSyncState={cloudSyncState}
           />
         )}
       </main>

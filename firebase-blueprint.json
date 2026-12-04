@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "LandPortfolioSnapshot": {
+      "title": "LandPortfolioSnapshot",
+      "description": "Synchronized portfolio document containing land and condominium plots, application settings, and real-time sync metadata.",
+      "type": "object",
+      "properties": {
+        "plots": {
+          "type": "array",
+          "description": "Array of land and condominium plot objects in the portfolio."
+        },
+        "settings": {
+          "type": "object",
+          "description": "Portfolio configuration, system links, display preferences, and access control settings."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest synchronization write."
+        },
+        "clientTimestamp": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Client ISO timestamp string when mutation occurred."
+        },
+        "clientUpdatedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds of the client mutation for conflict ordering."
+        },
+        "senderSessionId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Ephemeral session identifier used to avoid echo updates on the originating tab."
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Authenticated user email that performed the latest update."
+        }
+      },
+      "required": [
+        "plots",
+        "settings",
+        "updatedAt",
+        "clientUpdatedAtMs",
+        "senderSessionId"
+      ]
+    },
+    "PortfolioMember": {
+      "title": "PortfolioMember",
+      "description": "Authorized team member record controlling Firestore access to the shared land portfolio.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Lowercase email address of the authorized team member."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "editor", "viewer"],
+          "description": "Assigned RBAC role."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "pending", "revoked"],
+          "description": "Membership status."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when membership was updated."
+        }
+      },
+      "required": ["email", "role", "status", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/land_portfolios/{portfolioId}": {
+      "schema": {
+        "$ref": "#/entities/LandPortfolioSnapshot"
+      },
+      "description": "Stores real-time synchronized land portfolio snapshots (shared team portfolio and user backups)."
+    },
+    "/portfolio_members/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioMember"
+      },
+      "description": "Stores active RBAC team member records granted access to the shared land portfolio."
+    }
+  }
+}
